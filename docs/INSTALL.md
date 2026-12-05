@@ -34,7 +34,7 @@ HTTPS access requires the repository's certificate to be trusted in **STRUST**. 
 1. Go to **SE37**.
 2. Enter function module **`Z_PLAIDCL_B1_CAPABILITIES`** and choose **Execute**.
 3. Confirm `EV_PACKAGE_VERSION = 1.0.0`.
-4. Confirm the returned capability probes (RFC_READ_TABLE reachable, SQ01 catalog reachable, SALV headless, DDIC readable) all come back green, along with `EV_SYSID`, `EV_SAPRELEASE`, and `EV_KERNEL_RELEASE`.
+4. For Data Foundation, confirm `EV_OP_RFC_READ_TABLE` is `X` and every `ET_DDIC_READABLE` row ends in `|X`. The SQ01 catalog and SALV headless results don't matter for Data Foundation. The SALV probe reads the demo table `SPFLI` and is shown as not working wherever `SPFLI` is empty, which is most production systems. SE37 runs the check as you. PlaidCloud's Test connection runs it again as the communication user, so that user needs `S_TABU_NAM` (display, `ACTVT` 03) for `DD02L`.
 
 ## Create the RFC Service User
 
