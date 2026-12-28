@@ -26,6 +26,8 @@ CLASS ltd_sap DEFINITION INHERITING FROM lcl_w_sap.
     DATA mv_rollback_ok TYPE abap_bool VALUE abap_true.
     DATA mv_rollback_raises TYPE abap_bool.
     DATA mv_company_ccy TYPE char5 VALUE 'USD'.
+    DATA mv_dec_ccy    TYPE string.
+    DATA mv_dec_val    TYPE i.
     DATA mv_audit_safe TYPE abap_bool.
     DATA ms_check_doc  TYPE ty_w_doc.
     DATA ms_post_doc   TYPE ty_w_doc.
@@ -39,6 +41,7 @@ CLASS ltd_sap DEFINITION INHERITING FROM lcl_w_sap.
     METHODS commit_doc REDEFINITION.
     METHODS rollback_doc REDEFINITION.
     METHODS company_currency REDEFINITION.
+    METHODS currency_decimals REDEFINITION.
     METHODS tax_conditions REDEFINITION.
     METHODS audit_log REDEFINITION.
     " Condition lines the double returns; none set = one input-tax line.
@@ -109,6 +112,14 @@ CLASS ltd_sap IMPLEMENTATION.
 
   METHOD company_currency.
     rv_waers = mv_company_ccy.
+  ENDMETHOD.
+
+  METHOD currency_decimals.
+    IF iv_waers = mv_dec_ccy.
+      rv_dec = mv_dec_val.
+    ELSE.
+      rv_dec = 2.
+    ENDIF.
   ENDMETHOD.
 
   METHOD tax_conditions.
@@ -256,6 +267,9 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
     METHODS tax_reverse_two_rows_both_ccy FOR TESTING.
     METHODS tax_split_remainder_last FOR TESTING.
     METHODS tax_reverse_zero_refused FOR TESTING.
+    METHODS tax_split_jpy_no_decimals FOR TESTING.
+    METHODS tax_split_kwd_sums_exact FOR TESTING.
+    METHODS tax_all_zero_cond_is_007 FOR TESTING.
     METHODS tax_no_conditions_is_007 FOR TESTING.
     METHODS tax_resolver_exception_005 FOR TESTING.
     METHODS tax_zero_single_cond_kept FOR TESTING.
@@ -1084,6 +1098,81 @@ CLASS ltc_w_post IMPLEMENTATION.
     run( iv_post = 'X' ).
     assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
     cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+    expect( act = last_number( ) exp = '004' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD tax_split_jpy_no_decimals.
+    " A zero-decimal currency splits into whole units; the last line takes the remainder.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA ls_item TYPE zplaidcl_w_item_s.
+    DATA lt_rows TYPE ty_w_rows.
+    LOOP AT mt_items INTO ls_item.
+      ls_item-currency = 'JPY'.
+      MODIFY mt_items FROM ls_item.
+    ENDLOOP.
+    mo_sap->mv_dec_ccy = 'JPY'.
+    mo_sap->mv_dec_val = 0.
+    set_cond( iv_ktosl = 'VS1' iv_kschl = 'MWVS' iv_amt = '1.00' ).
+    set_cond( iv_ktosl = 'VS2' iv_kschl = 'MWV2' iv_amt = '1.00' ).
+    set_cond( iv_ktosl = 'VS3' iv_kschl = 'MWV3' iv_amt = '1.00' ).
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'M1'.
+    ls_tax-tax_amt = '100'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 5 ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '34' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_split_kwd_sums_exact.
+    " Three decimals: 100.000 over 1:1:1 is 33.333, 33.333, 33.334.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA ls_item TYPE zplaidcl_w_item_s.
+    DATA lt_rows TYPE ty_w_rows.
+    DATA lv_sum TYPE zplaidcl_w_item_s-amt_doccur.
+    LOOP AT mt_items INTO ls_item.
+      ls_item-currency = 'KWD'.
+      MODIFY mt_items FROM ls_item.
+    ENDLOOP.
+    mo_sap->mv_dec_ccy = 'KWD'.
+    mo_sap->mv_dec_val = 3.
+    set_cond( iv_ktosl = 'VS1' iv_kschl = 'MWVS' iv_amt = '1.00' ).
+    set_cond( iv_ktosl = 'VS2' iv_kschl = 'MWV2' iv_amt = '1.00' ).
+    set_cond( iv_ktosl = 'VS3' iv_kschl = 'MWV3' iv_amt = '1.00' ).
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'M1'.
+    ls_tax-tax_amt = '100.000'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 5 ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33.333' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33.334' ).
+    lv_sum = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' )
+           + amount_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'AMT_DOCCUR' )
+           + amount_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'AMT_DOCCUR' ).
+    expect_amt( act = lv_sum exp = '100.000' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_all_zero_cond_is_007.
+    " Every condition computes zero (0% rate) and the caller sends an amount: nothing to split on.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    set_cond( iv_ktosl = 'VS1' iv_kschl = 'MWVS' iv_amt = '0.00' ).
+    set_cond( iv_ktosl = 'AS1' iv_kschl = 'MWAS' iv_amt = '0.00' ).
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'Z0'.
+    ls_tax-tax_amt = '19.00'.
+    APPEND ls_tax TO mt_tax.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+    cl_abap_unit_assert=>assert_true( xsdbool( find( val = mt_return[ 1 ]-message sub = 'Z0' ) >= 0 ) ).
     expect( act = last_number( ) exp = '004' ).
     assert_no_document( ).
   ENDMETHOD.

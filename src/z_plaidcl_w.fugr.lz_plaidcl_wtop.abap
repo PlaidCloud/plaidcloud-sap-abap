@@ -30,6 +30,7 @@ CONSTANTS gc_w_logsub TYPE balsubobj VALUE 'POST'.
 CONSTANTS gc_w_bkpf  TYPE tabname VALUE 'BKPF'.
 CONSTANTS gc_w_t003  TYPE tabname VALUE 'T003'.
 CONSTANTS gc_w_t001  TYPE tabname VALUE 'T001'.
+CONSTANTS gc_w_tcurx TYPE tabname VALUE 'TCURX'.
 
 TYPES: BEGIN OF ty_w_nv,
          name  TYPE c LENGTH 30,
@@ -127,6 +128,10 @@ CLASS lcl_w_sap DEFINITION.
     METHODS company_currency
       IMPORTING iv_bukrs        TYPE clike
       RETURNING VALUE(rv_waers) TYPE char5.
+    " Decimal places of a currency (TCURX-CURRDEC); 2 when it has no row.
+    METHODS currency_decimals
+      IMPORTING iv_waers      TYPE clike
+      RETURNING VALUE(rv_dec) TYPE i.
     " One application-log entry per call (SLG1, object ZPLAIDCL / POST).
     " Best effort: never raises, never changes the call's outcome. With
     " iv_safe false (the rollback did not complete) it writes nothing: its
@@ -212,10 +217,11 @@ CLASS lcl_w_poster DEFINITION.
     " Lines that net to zero (reverse charge) each take the magnitude of
     " iv_total with the computed sign; otherwise iv_total is split in
     " proportion to the computed amounts and the last line takes the
-    " rounding remainder.
+    " rounding remainder; the split is rounded to iv_dec decimals.
     METHODS spread
       IMPORTING it_cond        TYPE ty_w_conds
                 iv_total       TYPE numeric
+                iv_dec         TYPE i
       RETURNING VALUE(rt_amt)  TYPE ty_w_amts.
     METHODS add_nv
       IMPORTING iv_name  TYPE clike

@@ -233,6 +233,18 @@ CLASS lcl_w_sap IMPLEMENTATION.
     SELECT SINGLE waers FROM (gc_w_t001) INTO rv_waers WHERE bukrs = lv_bukrs.
   ENDMETHOD.
 
+  METHOD currency_decimals.
+    DATA lv_waers TYPE c LENGTH 5.
+    DATA lv_dec   TYPE int1.
+    lv_waers = iv_waers.
+    SELECT SINGLE currdec FROM (gc_w_tcurx) INTO lv_dec WHERE currkey = lv_waers.
+    IF sy-subrc = 0.
+      rv_dec = lv_dec.
+    ELSE.
+      rv_dec = 2.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD audit_log.
     DATA ls_log    TYPE bal_s_log.
     DATA lv_handle TYPE balloghndl.
@@ -728,7 +740,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
       ELSEIF lv_idx = lv_last.
         lv_part = lv_rest.
       ELSE.
-        lv_part = round( val = iv_total * ls_cond-wmwst / lv_sum dec = 2 ).
+        lv_part = round( val = iv_total * ls_cond-wmwst / lv_sum dec = iv_dec ).
         lv_rest = lv_rest - lv_part.
       ENDIF.
       APPEND lv_part TO rt_amt.
@@ -812,6 +824,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
     DATA lv_sum  TYPE p LENGTH 15 DECIMALS 2.
     DATA lv_tno  TYPE n LENGTH 10.
     DATA lv_c    TYPE i.
+    DATA lv_nz   TYPE i.
     DATA lv_amt  TYPE zplaidcl_w_item_s-amt_doccur.
 
     CLEAR es_doc.
@@ -916,9 +929,12 @@ CLASS lcl_w_poster IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      CLEAR lv_sum.
+      CLEAR: lv_sum, lv_nz.
       LOOP AT lt_cond INTO ls_cond.
         lv_sum = lv_sum + ls_cond-wmwst.
+        IF ls_cond-wmwst <> 0.
+          lv_nz = lv_nz + 1.
+        ENDIF.
       ENDLOOP.
       IF lines( lt_cond ) > 1 AND lv_sum = 0 AND lv_doc = 0.
         APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007'
@@ -927,10 +943,19 @@ CLASS lcl_w_poster IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      lt_doc = spread( it_cond = lt_cond iv_total = lv_doc ).
+      IF lines( lt_cond ) > 1 AND lv_nz = 0 AND lv_doc <> 0.
+        APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007'
+                               iv_v1 = |tax code { ls_tax-tax_code } computes no tax on any condition (0% rate or zero base), so the amount cannot be split|
+                               iv_parameter = 'TB_TAXNETAMT' ) TO ct_out.
+        CONTINUE.
+      ENDIF.
+
+      lt_doc = spread( it_cond = lt_cond iv_total = lv_doc
+                       iv_dec  = mo_sap->currency_decimals( ls_line-currency ) ).
       " Given in both currencies: the local amount goes in as its own row.
       IF ls_tax-tax_amt <> 0 AND ls_tax-tax_amt_loc <> 0.
-        lt_loc = spread( it_cond = lt_cond iv_total = ls_tax-tax_amt_loc ).
+        lt_loc = spread( it_cond = lt_cond iv_total = ls_tax-tax_amt_loc
+                         iv_dec  = mo_sap->currency_decimals( lv_ccy ) ).
       ELSE.
         CLEAR lt_loc.
       ENDIF.
