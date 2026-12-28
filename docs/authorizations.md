@@ -19,3 +19,27 @@ At minimum, the service user needs **S_RFC** to call the function group. Beyond 
 All values above are display/read (`ACTVT` 03, 16, or 23) — the package performs no writes.
 
 Scope `S_TABU_NAM` and `S_TCODE` to only the specific tables and transactions you intend to extract. The package enforces whatever the role grants, so a tightly scoped role is the effective control on what PlaidCloud can read.
+
+## Posting role (function group `Z_PLAIDCL_W`)
+
+Posting accounting documents is a separate, second role. The extraction role above never includes it, and a customer that only extracts data does not create or assign it. Without the role, every call to `Z_PLAIDCL_W_POST` is refused before it runs.
+
+Assign it to its own RFC user (suggested name `PLAIDCL_W`), not to the extraction user. The values below are the plan; confirm each field name in SU21 and the final values with an ST01 trace of one check and one post in your test client.
+
+| Object | Fields | Purpose |
+|---|---|---|
+| S_RFC | RFC_TYPE = FUGR, RFC_NAME = Z_PLAIDCL_W (+ SYST, RFC1) | Call the posting function group. The extraction role does not name this group |
+| F_BKPF_BUK | ACTVT = 01, BUKRS = \<company codes in scope\> | Post (and check) in those company codes |
+| F_BKPF_BLA | ACTVT = 01, BRGRU = \<authorization groups of the document types you post\> | Post the document types |
+| F_BKPF_KOA | ACTVT = 01, KOART = D, K, S as needed | Customer, vendor and G/L lines |
+| F_BKPF_GSB | ACTVT = 01, GSBER | Only if business areas are used |
+
+The function runs these checks itself, as the calling user, before it touches anything; a failed check is returned as an error row, never a posting. The standard posting function checks the customer, vendor, G/L and cost-object objects for the lines it posts, so the user also needs the display authorizations your posting configuration implies for them.
+
+What the function does with the role:
+
+- It checks by default. A document is posted only when the call carries the post marker `IW_POST = X` and not the test flag `IW_TESTMODE = X`; any other value checks only. Checking posts nothing.
+- A post is committed inside the same call and rolled back on any error.
+- A reference that SAP already holds for the same company code and document type is refused, not posted again.
+
+Never grant the posting user SAP_ALL, SA38/SE38/SE16 or table maintenance.

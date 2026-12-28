@@ -1,0 +1,167 @@
+FUNCTION-POOL z_plaidcl_w.
+
+*&---------------------------------------------------------------------*
+*& Function group Z_PLAIDCL_W: the write role's only entry point,
+*& Z_PLAIDCL_W_POST. Own group so the write role is its own S_RFC grant.
+*&
+*& Design:
+*&   lcl_w_sap     the seam: every call that touches SAP (authority checks,
+*&                 the BKPF duplicate read, the four standard BAPIs). The
+*&                 unit tests (dev/tests, not shipped) subclass it.
+*&   lcl_w_poster  the posting logic. Builds a neutral document (name/value
+*&                 pairs) and hands it to the seam. No FI structure is
+*&                 referenced statically: the seam creates the BAPI
+*&                 structures by name at run time, so this group activates
+*&                 on a system without finance and fails closed there.
+*&   lcl_w_msg     one place for the ZPLAIDCL status and error rows.
+*&
+*& Never MESSAGE A / popups. Every failure, including a caught exception,
+*& is an E row in TB_RETURN: a classic exception or an empty TB_RETURN makes
+*& the deployed agent drop or abort the call.
+*&---------------------------------------------------------------------*
+
+CONSTANTS gc_w_msgid TYPE sy-msgid VALUE 'ZPLAIDCL'.
+
+* FI tables are read by name so no FI table has to exist at activation.
+CONSTANTS gc_w_bkpf  TYPE tabname VALUE 'BKPF'.
+CONSTANTS gc_w_t003  TYPE tabname VALUE 'T003'.
+
+TYPES: BEGIN OF ty_w_nv,
+         name  TYPE c LENGTH 30,
+         value TYPE string,
+       END OF ty_w_nv,
+       ty_w_nvs TYPE STANDARD TABLE OF ty_w_nv WITH DEFAULT KEY.
+
+TYPES: BEGIN OF ty_w_row,
+         fields TYPE ty_w_nvs,
+       END OF ty_w_row,
+       ty_w_rows TYPE STANDARD TABLE OF ty_w_row WITH DEFAULT KEY.
+
+* name = the BAPI table parameter (ACCOUNTGL, CURRENCYAMOUNT, ...)
+TYPES: BEGIN OF ty_w_btab,
+         name TYPE c LENGTH 30,
+         rows TYPE ty_w_rows,
+       END OF ty_w_btab,
+       ty_w_btabs TYPE STANDARD TABLE OF ty_w_btab WITH DEFAULT KEY.
+
+TYPES: BEGIN OF ty_w_doc,
+         header TYPE ty_w_nvs,
+         tables TYPE ty_w_btabs,
+       END OF ty_w_doc.
+
+TYPES: BEGIN OF ty_w_dup,
+         found TYPE abap_bool,
+         belnr TYPE c LENGTH 10,
+         gjahr TYPE n LENGTH 4,
+       END OF ty_w_dup.
+
+TYPES ty_w_objkey TYPE c LENGTH 20.
+
+CLASS lcl_w_msg DEFINITION FINAL.
+  PUBLIC SECTION.
+    CLASS-METHODS row
+      IMPORTING iv_type       TYPE bapiret2-type
+                iv_number     TYPE bapiret2-number
+                iv_v1         TYPE clike OPTIONAL
+                iv_v2         TYPE clike OPTIONAL
+                iv_v3         TYPE clike OPTIONAL
+                iv_v4         TYPE clike OPTIONAL
+                iv_parameter  TYPE clike OPTIONAL
+                iv_field      TYPE clike OPTIONAL
+      RETURNING VALUE(rs_row) TYPE bapiret2.
+    CLASS-METHODS has_error
+      IMPORTING it_return     TYPE bapiret2_t
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+ENDCLASS.
+
+CLASS lcl_w_sap DEFINITION.
+  PUBLIC SECTION.
+    " iv_koart initial: company code and document-type authorization;
+    " otherwise the account-type authorization (D, K or S).
+    METHODS authorized
+      IMPORTING iv_bukrs     TYPE clike
+                iv_blart     TYPE clike
+                iv_koart     TYPE clike
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    METHODS find_duplicate
+      IMPORTING iv_bukrs      TYPE clike
+                iv_blart      TYPE clike
+                iv_xblnr      TYPE clike
+      RETURNING VALUE(rs_dup) TYPE ty_w_dup.
+    METHODS check_doc
+      IMPORTING is_doc    TYPE ty_w_doc
+      CHANGING  ct_return TYPE bapiret2_t.
+    METHODS post_doc
+      IMPORTING is_doc     TYPE ty_w_doc
+      EXPORTING ev_obj_key TYPE ty_w_objkey
+      CHANGING  ct_return  TYPE bapiret2_t.
+    METHODS commit_doc
+      CHANGING ct_return TYPE bapiret2_t.
+    METHODS rollback_doc.
+  PRIVATE SECTION.
+    METHODS call_bapi
+      IMPORTING iv_fm      TYPE string
+                is_doc     TYPE ty_w_doc
+                iv_post    TYPE abap_bool
+      EXPORTING ev_obj_key TYPE ty_w_objkey
+      CHANGING  ct_return  TYPE bapiret2_t.
+    METHODS struct_for
+      IMPORTING iv_table         TYPE clike
+      RETURNING VALUE(rv_struct) TYPE string.
+    METHODS fill
+      IMPORTING it_nv     TYPE ty_w_nvs
+                iv_struct TYPE string
+      EXPORTING ev_error  TYPE string
+      CHANGING  cs_row    TYPE any.
+ENDCLASS.
+
+CLASS lcl_w_poster DEFINITION.
+  PUBLIC SECTION.
+    METHODS constructor
+      IMPORTING io_sap TYPE REF TO lcl_w_sap.
+    METHODS run
+      IMPORTING iv_post     TYPE xfeld
+                iv_testmode TYPE xfeld
+                iv_user     TYPE syuname
+                is_header   TYPE zplaidcl_w_header_s
+                it_items    TYPE zplaidcl_w_item_t
+                it_tax      TYPE zplaidcl_w_tax_t
+                it_wht      TYPE zplaidcl_w_wht_t
+      EXPORTING ev_docno    TYPE char10
+                ev_ccode    TYPE char4
+                ev_year     TYPE numc4
+      CHANGING  ct_return   TYPE bapiret2_t.
+  PRIVATE SECTION.
+    DATA mo_sap TYPE REF TO lcl_w_sap.
+    METHODS validate
+      IMPORTING is_header TYPE zplaidcl_w_header_s
+                it_items  TYPE zplaidcl_w_item_t
+      CHANGING  ct_out    TYPE bapiret2_t.
+    METHODS authorize
+      IMPORTING is_header TYPE zplaidcl_w_header_s
+                it_items  TYPE zplaidcl_w_item_t
+      CHANGING  ct_out    TYPE bapiret2_t.
+    METHODS build_doc
+      IMPORTING iv_user       TYPE syuname
+                is_header     TYPE zplaidcl_w_header_s
+                it_items      TYPE zplaidcl_w_item_t
+                it_tax        TYPE zplaidcl_w_tax_t
+                it_wht        TYPE zplaidcl_w_wht_t
+      RETURNING VALUE(rs_doc) TYPE ty_w_doc.
+    METHODS key_ok
+      IMPORTING iv_key       TYPE ty_w_objkey
+                is_header    TYPE zplaidcl_w_header_s
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    METHODS add_nv
+      IMPORTING iv_name  TYPE clike
+                iv_value TYPE clike
+      CHANGING  ct_nv    TYPE ty_w_nvs.
+    METHODS add_amt
+      IMPORTING iv_name  TYPE clike
+                iv_value TYPE numeric
+      CHANGING  ct_nv    TYPE ty_w_nvs.
+    METHODS add_row
+      IMPORTING iv_table TYPE clike
+                it_nv    TYPE ty_w_nvs
+      CHANGING  cs_doc   TYPE ty_w_doc.
+ENDCLASS.

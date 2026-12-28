@@ -19,6 +19,15 @@ After activation, run `Z_PLAIDCL_B1_CAPABILITIES` in SE37. It returns the instal
 
 The package performs no writes and grants nothing beyond what you assign. Every read or run is gated by a standard `AUTHORITY-CHECK` against the calling user's own SAP authorizations — the service user sees exactly what its role allows, nothing more. See [docs/authorizations.md](docs/authorizations.md) to scope the PFCG role.
 
+## Posting function (optional, separate role)
+
+Function group `Z_PLAIDCL_W` holds one function, `Z_PLAIDCL_W_POST`, which checks or posts one accounting document (customer, vendor or G/L lines; credit and debit memos are the same call with the document type and signed amounts). It is installed with the package but is used only when you assign the separate posting role (see [docs/authorizations.md](docs/authorizations.md)).
+
+- It checks by default through `BAPI_ACC_DOCUMENT_CHECK`. It posts through `BAPI_ACC_DOCUMENT_POST` and commits in the same call only when `IW_POST = X` and `IW_TESTMODE` is not `X`.
+- It rolls back on any error, refuses a reference SAP already holds, and always returns at least one status row in `TB_RETURN` (message class `ZPLAIDCL`, messages 001 to 007).
+- It returns the document number, company code and fiscal year in `EW_DOCNO`, `EW_CCODE` and `EW_YEAR` only after a committed post.
+- Its unit tests are not part of the install tree; see `dev/make-test-tree.sh`.
+
 ## License
 
 Apache 2.0 — see [LICENSE](LICENSE).
