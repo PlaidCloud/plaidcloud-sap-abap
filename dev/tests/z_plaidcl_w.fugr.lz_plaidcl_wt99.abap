@@ -39,7 +39,13 @@ CLASS ltd_sap DEFINITION INHERITING FROM lcl_w_sap.
     METHODS commit_doc REDEFINITION.
     METHODS rollback_doc REDEFINITION.
     METHODS company_currency REDEFINITION.
+    METHODS tax_conditions REDEFINITION.
     METHODS audit_log REDEFINITION.
+    " Condition lines the double returns; none set = one input-tax line.
+    DATA mt_cond       TYPE ty_w_conds.
+    DATA mv_cond_set   TYPE abap_bool.
+    DATA mv_tax_mwskz  TYPE string.
+    DATA mv_tax_base   TYPE zplaidcl_w_item_s-amt_doccur.
     DATA mt_audit TYPE string_table.
     DATA mv_audit_raise TYPE abap_bool.
 ENDCLASS.
@@ -105,6 +111,24 @@ CLASS ltd_sap IMPLEMENTATION.
     rv_waers = mv_company_ccy.
   ENDMETHOD.
 
+  METHOD tax_conditions.
+    DATA ls_cond TYPE ty_w_cond.
+    APPEND `taxcond` TO mt_calls.
+    mv_tax_mwskz = iv_mwskz.
+    mv_tax_base  = iv_base.
+    IF mv_raise_in = 'TAX'.
+      RAISE EXCEPTION TYPE cx_sy_zerodivide.
+    ENDIF.
+    IF mv_cond_set = abap_true.
+      rt_cond = mt_cond.
+      RETURN.
+    ENDIF.
+    ls_cond-ktosl = 'VST'.
+    ls_cond-kschl = 'MWVS'.
+    ls_cond-wmwst = '19.00'.
+    APPEND ls_cond TO rt_cond.
+  ENDMETHOD.
+
   METHOD audit_log.
     " Records the entry instead of calling BAL_*; not in mt_calls so call-order asserts are unchanged.
     mv_audit_safe = iv_safe.
@@ -137,6 +161,10 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
                 iv_vendor   TYPE clike OPTIONAL
                 iv_gl       TYPE clike OPTIONAL
                 iv_amount   TYPE clike.
+    METHODS set_cond
+      IMPORTING iv_ktosl TYPE clike
+                iv_kschl TYPE clike
+                iv_amt   TYPE clike.
     METHODS last_number RETURNING VALUE(rv_n) TYPE char3.
     METHODS last_type RETURNING VALUE(rv_t) TYPE char1.
     METHODS has_number
@@ -223,6 +251,14 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
     METHODS tax_loc_same_ccy_one_row FOR TESTING.
     METHODS tax_loc_foreign_refused FOR TESTING.
     METHODS tax_loc_unknown_company FOR TESTING.
+    " tax conditions (rev3): keys, reverse charge, split, refusals
+    METHODS tax_single_cond_has_keys FOR TESTING.
+    METHODS tax_reverse_two_rows_both_ccy FOR TESTING.
+    METHODS tax_split_remainder_last FOR TESTING.
+    METHODS tax_reverse_zero_refused FOR TESTING.
+    METHODS tax_no_conditions_is_007 FOR TESTING.
+    METHODS tax_resolver_exception_005 FOR TESTING.
+    METHODS tax_zero_single_cond_kept FOR TESTING.
     METHODS wht_type_is_sent FOR TESTING.
     METHODS wht_loc_same_ccy_stands_in FOR TESTING.
     METHODS wht_loc_foreign_refused FOR TESTING.
@@ -272,6 +308,15 @@ CLASS ltc_w_post IMPLEMENTATION.
     ls_item-currency   = 'USD'.
     ls_item-amt_doccur = iv_amount.
     APPEND ls_item TO mt_items.
+  ENDMETHOD.
+
+  METHOD set_cond.
+    DATA ls_cond TYPE ty_w_cond.
+    ls_cond-ktosl = iv_ktosl.
+    ls_cond-kschl = iv_kschl.
+    ls_cond-wmwst = iv_amt.
+    APPEND ls_cond TO mo_sap->mt_cond.
+    mo_sap->mv_cond_set = abap_true.
   ENDMETHOD.
 
   METHOD last_number.
@@ -761,6 +806,8 @@ CLASS ltc_w_post IMPLEMENTATION.
     READ TABLE lt_rows INTO ls_row INDEX 1.
     expect( act = value_of( it_nv = ls_row-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000003' ).
     expect( act = value_of( it_nv = ls_row-fields iv_name = 'TAX_CODE' ) exp = 'A1' ).
+    expect( act = value_of( it_nv = ls_row-fields iv_name = 'ACCT_KEY' ) exp = 'VST' ).
+    expect( act = value_of( it_nv = ls_row-fields iv_name = 'COND_KEY' ) exp = 'MWVS' ).
     " amounts: one currency row per line plus the tax line, signed as sent
     lt_rows = table_rows( is_doc = ls_doc iv_table = 'CURRENCYAMOUNT' ).
     cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 3 ).
@@ -946,6 +993,142 @@ CLASS ltc_w_post IMPLEMENTATION.
     run( ).
     assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
     cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+  ENDMETHOD.
+
+  METHOD tax_single_cond_has_keys.
+    " One condition line: keys filled, the caller's amount, never the computed one.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A1'.
+    ls_tax-tax_amt = '-18.99'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'ACCOUNTTAX' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 1 ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'ACCT_KEY' ) exp = 'VST' ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'COND_KEY' ) exp = 'MWVS' ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 3 ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-18.99' ).
+    expect( act = mo_sap->mv_tax_mwskz exp = 'A1' ).
+    expect_amt( act = mo_sap->mv_tax_base exp = '100.00' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_reverse_two_rows_both_ccy.
+    " Reverse charge: the caller sends the magnitude once; the package posts
+    " +X on one account key and -X on the other, in both currencies.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    mo_sap->mv_company_ccy = 'EUR'.
+    set_cond( iv_ktosl = 'VS1' iv_kschl = 'MWVS' iv_amt = '19.00' ).
+    set_cond( iv_ktosl = 'AS1' iv_kschl = 'MWAS' iv_amt = '-19.00' ).
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'R1'.
+    ls_tax-tax_amt = '19.00'.
+    ls_tax-tax_amt_loc = '17.50'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'ACCOUNTTAX' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 2 ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000003' ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'ACCT_KEY' ) exp = 'VS1' ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'COND_KEY' ) exp = 'MWVS' ).
+    expect( act = value_of( it_nv = lt_rows[ 2 ]-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000004' ).
+    expect( act = value_of( it_nv = lt_rows[ 2 ]-fields iv_name = 'ACCT_KEY' ) exp = 'AS1' ).
+    expect( act = value_of( it_nv = lt_rows[ 2 ]-fields iv_name = 'COND_KEY' ) exp = 'MWAS' ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 6 ).
+    expect( act = value_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'CURR_TYPE' ) exp = '00' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '19.00' ).
+    expect( act = value_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'CURR_TYPE' ) exp = '10' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '17.50' ).
+    expect( act = value_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000004' ).
+    expect( act = value_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'CURR_TYPE' ) exp = '00' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-19.00' ).
+    expect( act = value_of( it_nv = lt_rows[ 6 ]-fields iv_name = 'CURR_TYPE' ) exp = '10' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 6 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-17.50' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_split_remainder_last.
+    " Conditions that do not net to zero: the caller's amount is split in
+    " proportion and the last line takes the rounding remainder.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    set_cond( iv_ktosl = 'VS1' iv_kschl = 'MWVS' iv_amt = '1.00' ).
+    set_cond( iv_ktosl = 'VS2' iv_kschl = 'MWV2' iv_amt = '1.00' ).
+    set_cond( iv_ktosl = 'VS3' iv_kschl = 'MWV3' iv_amt = '1.00' ).
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'M1'.
+    ls_tax-tax_amt = '100.00'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 5 ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33.33' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33.33' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 5 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '33.34' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_reverse_zero_refused.
+    " A reverse-charge row sent as zero is refused: the caller sends the magnitude.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    set_cond( iv_ktosl = 'VS1' iv_kschl = 'MWVS' iv_amt = '19.00' ).
+    set_cond( iv_ktosl = 'AS1' iv_kschl = 'MWAS' iv_amt = '-19.00' ).
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'R1'.
+    APPEND ls_tax TO mt_tax.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+    expect( act = last_number( ) exp = '004' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD tax_no_conditions_is_007.
+    " The tax code resolves to no condition line: nothing is posted.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    mo_sap->mv_cond_set = abap_true.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'ZZ'.
+    ls_tax-tax_amt = '-19.00'.
+    APPEND ls_tax TO mt_tax.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+    cl_abap_unit_assert=>assert_true( xsdbool( find( val = mt_return[ 1 ]-message sub = 'ZZ' ) >= 0 ) ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD tax_resolver_exception_005.
+    " The resolver dies with an exception: 005 status, rolled back, no post.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    mo_sap->mv_raise_in = 'TAX'.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A1'.
+    ls_tax-tax_amt = '-19.00'.
+    APPEND ls_tax TO mt_tax.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    expect( act = last_number( ) exp = '005' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD tax_zero_single_cond_kept.
+    " Zero amount on a single-condition code: as before, one row at zero.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A0'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 3 ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '0.00' ).
+    expect( act = last_number( ) exp = '001' ).
   ENDMETHOD.
 
   METHOD wht_type_is_sent.

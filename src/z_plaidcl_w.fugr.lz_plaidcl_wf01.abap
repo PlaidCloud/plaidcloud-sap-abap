@@ -148,6 +148,85 @@ CLASS lcl_w_sap IMPLEMENTATION.
     rv_ok = xsdbool( sy-subrc = 0 AND ls_ret-type NA 'EA' ).
   ENDMETHOD.
 
+  METHOD tax_conditions.
+    DATA lv_bukrs TYPE c LENGTH 4.
+    DATA lv_mwskz TYPE c LENGTH 2.
+    DATA lv_waers TYPE c LENGTH 5.
+    DATA lv_wrbtr TYPE p LENGTH 7 DECIMALS 2.
+    DATA lr_t     TYPE REF TO data.
+    DATA lt_ptab  TYPE abap_func_parmbind_tab.
+    DATA ls_p     TYPE abap_func_parmbind.
+    DATA lt_exc   TYPE abap_func_excpbind_tab.
+    DATA ls_e     TYPE abap_func_excpbind.
+    DATA ls_cond  TYPE ty_w_cond.
+    FIELD-SYMBOLS <t> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <r> TYPE any.
+    FIELD-SYMBOLS <f> TYPE any.
+
+    lv_bukrs = iv_bukrs.
+    lv_mwskz = iv_mwskz.
+    lv_waers = iv_waers.
+    lv_wrbtr = iv_base.
+
+    " The condition table is created by name, as call_bapi does for the
+    " BAPI tables, so no tax structure is referenced statically.
+    CREATE DATA lr_t TYPE STANDARD TABLE OF ('RTAX1U15').
+    ASSIGN lr_t->* TO <t>.
+
+    ls_p-name  = 'I_BUKRS'.
+    ls_p-kind  = abap_func_exporting.
+    GET REFERENCE OF lv_bukrs INTO ls_p-value.
+    INSERT ls_p INTO TABLE lt_ptab.
+    ls_p-name  = 'I_MWSKZ'.
+    GET REFERENCE OF lv_mwskz INTO ls_p-value.
+    INSERT ls_p INTO TABLE lt_ptab.
+    ls_p-name  = 'I_WAERS'.
+    GET REFERENCE OF lv_waers INTO ls_p-value.
+    INSERT ls_p INTO TABLE lt_ptab.
+    ls_p-name  = 'I_WRBTR'.
+    GET REFERENCE OF lv_wrbtr INTO ls_p-value.
+    INSERT ls_p INTO TABLE lt_ptab.
+    CLEAR ls_p.
+    ls_p-name  = 'T_MWDAT'.
+    ls_p-kind  = abap_func_tables.
+    ls_p-value = lr_t.
+    INSERT ls_p INTO TABLE lt_ptab.
+
+    ls_e-name  = 'OTHERS'.
+    ls_e-value = 99.
+    INSERT ls_e INTO TABLE lt_exc.
+
+    CALL FUNCTION 'CALCULATE_TAX_FROM_NET_AMOUNT'
+      PARAMETER-TABLE lt_ptab
+      EXCEPTION-TABLE lt_exc.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    LOOP AT <t> ASSIGNING <r>.
+      CLEAR ls_cond.
+      ASSIGN COMPONENT 'KTOSL' OF STRUCTURE <r> TO <f>.
+      IF sy-subrc <> 0.
+        CLEAR rt_cond.
+        RETURN.
+      ENDIF.
+      ls_cond-ktosl = <f>.
+      ASSIGN COMPONENT 'KSCHL' OF STRUCTURE <r> TO <f>.
+      IF sy-subrc <> 0.
+        CLEAR rt_cond.
+        RETURN.
+      ENDIF.
+      ls_cond-kschl = <f>.
+      ASSIGN COMPONENT 'WMWST' OF STRUCTURE <r> TO <f>.
+      IF sy-subrc <> 0.
+        CLEAR rt_cond.
+        RETURN.
+      ENDIF.
+      ls_cond-wmwst = <f>.
+      APPEND ls_cond TO rt_cond.
+    ENDLOOP.
+  ENDMETHOD.
+
   METHOD company_currency.
     DATA lv_bukrs TYPE c LENGTH 4.
     lv_bukrs = iv_bukrs.
@@ -623,6 +702,39 @@ CLASS lcl_w_poster IMPLEMENTATION.
     rv_ok = abap_true.
   ENDMETHOD.
 
+  METHOD spread.
+    DATA ls_cond TYPE ty_w_cond.
+    DATA lv_sum  TYPE p LENGTH 15 DECIMALS 2.
+    DATA lv_rest TYPE zplaidcl_w_item_s-amt_doccur.
+    DATA lv_part TYPE zplaidcl_w_item_s-amt_doccur.
+    DATA lv_last TYPE i.
+    DATA lv_idx  TYPE i.
+
+    IF lines( it_cond ) = 1.
+      APPEND iv_total TO rt_amt.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_cond INTO ls_cond.
+      lv_sum = lv_sum + ls_cond-wmwst.
+    ENDLOOP.
+
+    lv_last = lines( it_cond ).
+    lv_rest = iv_total.
+    LOOP AT it_cond INTO ls_cond.
+      lv_idx = sy-tabix.
+      IF lv_sum = 0.
+        lv_part = sign( ls_cond-wmwst ) * abs( iv_total ).
+      ELSEIF lv_idx = lv_last.
+        lv_part = lv_rest.
+      ELSE.
+        lv_part = round( val = iv_total * ls_cond-wmwst / lv_sum dec = 2 ).
+        lv_rest = lv_rest - lv_part.
+      ENDIF.
+      APPEND lv_part TO rt_amt.
+    ENDLOOP.
+  ENDMETHOD.
+
   METHOD add_nv.
     DATA ls_nv TYPE ty_w_nv.
     IF iv_value IS INITIAL.
@@ -693,6 +805,14 @@ CLASS lcl_w_poster IMPLEMENTATION.
     DATA lv_doc  TYPE zplaidcl_w_item_s-amt_doccur.
     DATA lv_ccy  TYPE char5.
     DATA lv_err  TYPE string.
+    DATA lt_cond TYPE ty_w_conds.
+    DATA ls_cond TYPE ty_w_cond.
+    DATA lt_doc  TYPE ty_w_amts.
+    DATA lt_loc  TYPE ty_w_amts.
+    DATA lv_sum  TYPE p LENGTH 15 DECIMALS 2.
+    DATA lv_tno  TYPE n LENGTH 10.
+    DATA lv_c    TYPE i.
+    DATA lv_amt  TYPE zplaidcl_w_item_s-amt_doccur.
 
     CLEAR es_doc.
 
@@ -761,12 +881,14 @@ CLASS lcl_w_poster IMPLEMENTATION.
       add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
     ENDLOOP.
 
-    " Tax lines: each becomes a new line after the last one, with its own
-    " currency row. The tax account is the BAPI's determination from the
-    " tax code; the platform sends none.
+    " Tax lines: one row per tax-code condition line, each a new line after
+    " the last with its own currency row. The tax account is the BAPI's
+    " determination from the tax code and condition; the platform sends
+    " neither. A code with one condition keeps the amount as sent; a
+    " reverse-charge code (two conditions that net to zero) takes the sent
+    " amount as its magnitude on both conditions.
+    lv_tno = lv_max.
     LOOP AT it_tax INTO ls_tax.
-      lv_idx = sy-tabix.
-      lv_no  = lv_max + lv_idx.
       CLEAR ls_line.
       READ TABLE lt_line INTO ls_line WITH KEY lineno = ls_tax-itemno_acc.
       IF sy-subrc <> 0.
@@ -783,28 +905,66 @@ CLASS lcl_w_poster IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      CLEAR lt_nv.
-      add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no            CHANGING ct_nv = lt_nv ).
-      add_nv( EXPORTING iv_name = 'TAX_CODE'   iv_value = ls_tax-tax_code  CHANGING ct_nv = lt_nv ).
-      add_row( EXPORTING iv_table = 'ACCOUNTTAX' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+      lt_cond = mo_sap->tax_conditions( iv_bukrs = is_header-comp_code
+                                        iv_mwskz = ls_tax-tax_code
+                                        iv_waers = ls_line-currency
+                                        iv_base  = abs( ls_line-amount ) ).
+      IF lt_cond IS INITIAL.
+        APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007'
+                               iv_v1 = |tax code { ls_tax-tax_code } has no tax conditions for company { is_header-comp_code }|
+                               iv_parameter = 'TB_TAXNETAMT' ) TO ct_out.
+        CONTINUE.
+      ENDIF.
 
-      CLEAR lt_nv.
-      add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no            CHANGING ct_nv = lt_nv ).
-      add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '00'             CHANGING ct_nv = lt_nv ).
-      add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = ls_line-currency CHANGING ct_nv = lt_nv ).
-      add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = lv_doc          CHANGING ct_nv = lt_nv ).
-      add_amt( EXPORTING iv_name = 'AMT_BASE'   iv_value = ls_line-amount  CHANGING ct_nv = lt_nv ).
-      add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+      CLEAR lv_sum.
+      LOOP AT lt_cond INTO ls_cond.
+        lv_sum = lv_sum + ls_cond-wmwst.
+      ENDLOOP.
+      IF lines( lt_cond ) > 1 AND lv_sum = 0 AND lv_doc = 0.
+        APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007'
+                               iv_v1 = |reverse-charge tax code { ls_tax-tax_code } needs the tax amount as a magnitude, not zero|
+                               iv_parameter = 'TB_TAXNETAMT' ) TO ct_out.
+        CONTINUE.
+      ENDIF.
 
+      lt_doc = spread( it_cond = lt_cond iv_total = lv_doc ).
       " Given in both currencies: the local amount goes in as its own row.
       IF ls_tax-tax_amt <> 0 AND ls_tax-tax_amt_loc <> 0.
-        CLEAR lt_nv.
-        add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no  CHANGING ct_nv = lt_nv ).
-        add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '10'   CHANGING ct_nv = lt_nv ).
-        add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = lv_ccy CHANGING ct_nv = lt_nv ).
-        add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = ls_tax-tax_amt_loc CHANGING ct_nv = lt_nv ).
-        add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+        lt_loc = spread( it_cond = lt_cond iv_total = ls_tax-tax_amt_loc ).
+      ELSE.
+        CLEAR lt_loc.
       ENDIF.
+
+      LOOP AT lt_cond INTO ls_cond.
+        lv_c   = sy-tabix.
+        lv_tno = lv_tno + 1.
+
+        CLEAR lt_nv.
+        add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_tno           CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'TAX_CODE'   iv_value = ls_tax-tax_code  CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'ACCT_KEY'   iv_value = ls_cond-ktosl    CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'COND_KEY'   iv_value = ls_cond-kschl    CHANGING ct_nv = lt_nv ).
+        add_row( EXPORTING iv_table = 'ACCOUNTTAX' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+
+        READ TABLE lt_doc INTO lv_amt INDEX lv_c.
+        CLEAR lt_nv.
+        add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_tno           CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '00'             CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = ls_line-currency CHANGING ct_nv = lt_nv ).
+        add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = lv_amt          CHANGING ct_nv = lt_nv ).
+        add_amt( EXPORTING iv_name = 'AMT_BASE'   iv_value = ls_line-amount  CHANGING ct_nv = lt_nv ).
+        add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+
+        IF lt_loc IS NOT INITIAL.
+          READ TABLE lt_loc INTO lv_amt INDEX lv_c.
+          CLEAR lt_nv.
+          add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_tno  CHANGING ct_nv = lt_nv ).
+          add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '10'    CHANGING ct_nv = lt_nv ).
+          add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = lv_ccy  CHANGING ct_nv = lt_nv ).
+          add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = lv_amt CHANGING ct_nv = lt_nv ).
+          add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+        ENDIF.
+      ENDLOOP.
     ENDLOOP.
 
     " Withholding lines hang on the vendor line they name, else the first

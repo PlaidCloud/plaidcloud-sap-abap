@@ -37,6 +37,14 @@ TYPES: BEGIN OF ty_w_nv,
        END OF ty_w_nv,
        ty_w_nvs TYPE STANDARD TABLE OF ty_w_nv WITH DEFAULT KEY.
 
+TYPES: BEGIN OF ty_w_cond,
+         ktosl TYPE c LENGTH 3,
+         kschl TYPE c LENGTH 4,
+         wmwst TYPE p LENGTH 15 DECIMALS 2,
+       END OF ty_w_cond,
+       ty_w_conds TYPE STANDARD TABLE OF ty_w_cond WITH DEFAULT KEY,
+       ty_w_amts  TYPE STANDARD TABLE OF zplaidcl_w_item_s-amt_doccur WITH DEFAULT KEY.
+
 TYPES: BEGIN OF ty_w_row,
          fields TYPE ty_w_nvs,
        END OF ty_w_row,
@@ -106,6 +114,15 @@ CLASS lcl_w_sap DEFINITION.
     " registered posting that the next COMMIT WORK would commit.
     METHODS rollback_doc
       RETURNING VALUE(rv_ok) TYPE abap_bool.
+    " The tax code's condition lines (account key, condition type, tax
+    " amount) for a net base amount. Empty when the code is unknown or the
+    " standard function raises.
+    METHODS tax_conditions
+      IMPORTING iv_bukrs        TYPE clike
+                iv_mwskz        TYPE clike
+                iv_waers        TYPE clike
+                iv_base         TYPE numeric
+      RETURNING VALUE(rt_cond)  TYPE ty_w_conds.
     " Company-code currency (T001-WAERS), initial when the company code is unknown.
     METHODS company_currency
       IMPORTING iv_bukrs        TYPE clike
@@ -191,6 +208,15 @@ CLASS lcl_w_poster DEFINITION.
       EXPORTING ev_doc      TYPE zplaidcl_w_item_s-amt_doccur
                 ev_company  TYPE char5
                 ev_error    TYPE string.
+    " One amount per condition line. A single line takes iv_total as sent.
+    " Lines that net to zero (reverse charge) each take the magnitude of
+    " iv_total with the computed sign; otherwise iv_total is split in
+    " proportion to the computed amounts and the last line takes the
+    " rounding remainder.
+    METHODS spread
+      IMPORTING it_cond        TYPE ty_w_conds
+                iv_total       TYPE numeric
+      RETURNING VALUE(rt_amt)  TYPE ty_w_amts.
     METHODS add_nv
       IMPORTING iv_name  TYPE clike
                 iv_value TYPE clike
