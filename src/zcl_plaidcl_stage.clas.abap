@@ -1,45 +1,48 @@
-TYPES: BEGIN OF ty_plaidcl_stage_hdr,
-         owner      TYPE syuname,
-         status     TYPE string,
-         reason     TYPE string,
-         truncated  TYPE abap_bool,
-         created_at TYPE timestampl,
-       END OF ty_plaidcl_stage_hdr.
-
-" submit_date/submit_time are sy-datum/sy-uzeit, the clock TBTCO's end
-" date and time use, so B12 STATUS subtracts them without a time zone.
-TYPES: BEGIN OF ty_plaidcl_stage_ctrl,
-         owner       TYPE syuname,
-         accessed    TYPE timestampl,
-         jobname     TYPE tbtco-jobname,
-         jobcount    TYPE tbtco-jobcount,
-         submit_date TYPE d,
-         submit_time TYPE t,
-       END OF ty_plaidcl_stage_ctrl.
-
-TYPES: BEGIN OF ty_plaidcl_job_input,
-         program  TYPE programm,
-         tcode    TYPE tcode,
-         max_rows TYPE i,
-       END OF ty_plaidcl_job_input.
-
-" ZJ is keyed by the job name's 12-hex random suffix + TBTCO-JOBCOUNT (20
-" characters; INDX-SRTFD is 22, not 8) -- NOT jobcount alone. JOBCOUNT is
-" HHMMSS plus 2 digits and is unique only per JOBNAME, so two RUN_ASYNC
-" calls in the same second (different job names) would otherwise collide
-" on the same jobcount and overwrite each other's mapping. The job step
-" rebuilds this same key from GET_JOB_RUNTIME_INFO's own JOBNAME/JOBCOUNT,
-" and still compares the full JOBNAME against JOBKEY-JOBNAME below as a
-" second check (JOBCOUNT+suffix can in theory still recycle after a job
-" is purged).
-TYPES: BEGIN OF ty_plaidcl_job_key,
-         jobname  TYPE tbtco-jobname,
-         jobcount TYPE tbtco-jobcount,
-         token    TYPE string,
-       END OF ty_plaidcl_job_key.
-
-CLASS lcl_plaidcl_b12_note DEFINITION.
+CLASS zcl_plaidcl_stage DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
+    " Shared by the function group, the reaper and the worker report. It is
+    " a global class because an include used by several main programs is
+    " refused at activation.
+    TYPES: BEGIN OF ty_plaidcl_stage_hdr,
+             owner      TYPE syuname,
+             status     TYPE string,
+             reason     TYPE string,
+             truncated  TYPE abap_bool,
+             created_at TYPE timestampl,
+           END OF ty_plaidcl_stage_hdr.
+
+    " submit_date/submit_time are sy-datum/sy-uzeit, the clock TBTCO's end
+    " date and time use, so B12 STATUS subtracts them without a time zone.
+    TYPES: BEGIN OF ty_plaidcl_stage_ctrl,
+             owner       TYPE syuname,
+             accessed    TYPE timestampl,
+             jobname     TYPE tbtco-jobname,
+             jobcount    TYPE tbtco-jobcount,
+             submit_date TYPE d,
+             submit_time TYPE t,
+           END OF ty_plaidcl_stage_ctrl.
+
+    TYPES: BEGIN OF ty_plaidcl_job_input,
+             program  TYPE programm,
+             tcode    TYPE tcode,
+             max_rows TYPE i,
+           END OF ty_plaidcl_job_input.
+
+    " ZJ is keyed by the job name's 12-hex random suffix + TBTCO-JOBCOUNT (20
+    " characters; INDX-SRTFD is 22, not 8) -- NOT jobcount alone. JOBCOUNT is
+    " HHMMSS plus 2 digits and is unique only per JOBNAME, so two RUN_ASYNC
+    " calls in the same second (different job names) would otherwise collide
+    " on the same jobcount and overwrite each other's mapping. The job step
+    " rebuilds this same key from GET_JOB_RUNTIME_INFO's own JOBNAME/JOBCOUNT,
+    " and still compares the full JOBNAME against JOBKEY-JOBNAME below as a
+    " second check (JOBCOUNT+suffix can in theory still recycle after a job
+    " is purged).
+    TYPES: BEGIN OF ty_plaidcl_job_key,
+             jobname  TYPE tbtco-jobname,
+             jobcount TYPE tbtco-jobcount,
+             token    TYPE string,
+           END OF ty_plaidcl_job_key.
+
     " Condenses a B7 field NOTE (Contract 2's 7th ET_FIELDS column) plus
     " an optional short tier tag into a value that always fits DFIES-
     " FIELDTEXT's 60 characters. The actionable part (a drop count, "may
@@ -49,9 +52,23 @@ CLASS lcl_plaidcl_b12_note DEFINITION.
       IMPORTING iv_note             TYPE string
                 iv_tag              TYPE string OPTIONAL
       RETURNING VALUE(rv_fieldtext) TYPE string.
+
+    " SC1: JOBCOUNT alone (HHMMSS + 2 digits) is unique only per JOBNAME,
+    " so two jobs in the same second would collide on it. The ZJ id is
+    " the job name's LAST 12 characters + JOBCOUNT (20 characters; INDX-
+    " SRTFD is 22). A name under 12 characters (hand-scheduled via SM37,
+    " never one RUN_ASYNC itself generates) has no such suffix: DERIVE
+    " refuses it (an initial result), rather than a negative SUBSTRING
+    " offset. The one implementation every site (RUN_ASYNC, the worker,
+    " CANCEL, CLOSE, B9's sweep, the verify suite) calls, so the shape
+    " and the guard live in exactly one place.
+    CLASS-METHODS derive_jobkey
+      IMPORTING iv_jobname   TYPE tbtco-jobname
+                iv_jobcount  TYPE tbtco-jobcount
+      RETURNING VALUE(rv_id) TYPE indx-srtfd.
 ENDCLASS.
 
-CLASS lcl_plaidcl_b12_note IMPLEMENTATION.
+CLASS zcl_plaidcl_stage IMPLEMENTATION.
   METHOD condense_note.
     DATA lv_segments   TYPE string_table.
     DATA lv_segment    TYPE string.
@@ -135,27 +152,8 @@ CLASS lcl_plaidcl_b12_note IMPLEMENTATION.
     ENDLOOP.
     rv_fieldtext = lv_built.
   ENDMETHOD.
-ENDCLASS.
 
-CLASS lcl_plaidcl_b12_jobkey DEFINITION.
-  PUBLIC SECTION.
-    " SC1: JOBCOUNT alone (HHMMSS + 2 digits) is unique only per JOBNAME,
-    " so two jobs in the same second would collide on it. The ZJ id is
-    " the job name's LAST 12 characters + JOBCOUNT (20 characters; INDX-
-    " SRTFD is 22). A name under 12 characters (hand-scheduled via SM37,
-    " never one RUN_ASYNC itself generates) has no such suffix: DERIVE
-    " refuses it (an initial result), rather than a negative SUBSTRING
-    " offset. The one implementation every site (RUN_ASYNC, the worker,
-    " CANCEL, CLOSE, B9's sweep, the verify suite) calls, so the shape
-    " and the guard live in exactly one place.
-    CLASS-METHODS derive
-      IMPORTING iv_jobname   TYPE tbtco-jobname
-                iv_jobcount  TYPE tbtco-jobcount
-      RETURNING VALUE(rv_id) TYPE indx-srtfd.
-ENDCLASS.
-
-CLASS lcl_plaidcl_b12_jobkey IMPLEMENTATION.
-  METHOD derive.
+  METHOD derive_jobkey.
     DATA lv_suffix TYPE c LENGTH 12.
     IF strlen( iv_jobname ) < 12.
       RETURN.

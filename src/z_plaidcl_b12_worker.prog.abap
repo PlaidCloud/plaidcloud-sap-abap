@@ -1,6 +1,6 @@
 REPORT z_plaidcl_b12_worker.
 
-INCLUDE z_plaidcl_stage_types.
+TYPES ty_plaidcl_job_key TYPE zcl_plaidcl_stage=>ty_plaidcl_job_key.
 
 START-OF-SELECTION.
   DATA gv_token    TYPE string.
@@ -35,7 +35,7 @@ START-OF-SELECTION.
   " LCL_PLAIDCL_B12_JOBKEY=>DERIVE -- never jobcount alone (it recycles
   " across job names) and never a raw SUBSTRING (a hand-scheduled job,
   " SM37, not RUN_ASYNC, can carry a name under 12 characters).
-  gv_id = lcl_plaidcl_b12_jobkey=>derive( iv_jobname = gv_jobname iv_jobcount = gv_jobcount ).
+  gv_id = zcl_plaidcl_stage=>derive_jobkey( iv_jobname = gv_jobname iv_jobcount = gv_jobcount ).
   IF gv_id IS INITIAL.
     MESSAGE 'Z_PLAIDCL_B12_WORKER found no job-key mapping for its own job' TYPE 'S' DISPLAY LIKE 'E'.
     RETURN.

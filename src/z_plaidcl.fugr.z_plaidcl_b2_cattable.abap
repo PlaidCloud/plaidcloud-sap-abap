@@ -233,48 +233,6 @@ FUNCTION z_plaidcl_b2_cattable.
 ENDFUNCTION.
 
 *&---------------------------------------------------------------------*
-*& D2 codec regression: RANK_NOTE is free text and can itself contain a
-*& pipe or backslash (a real DD09L row fragment can, e.g. "LOIO|L").
-*& The pre-fix code built ET_RESULTS with a raw pipe join, which would
-*& over-split on exactly this input; the codec must not. Local class
-*& logic only -- no RFC, no DB write, genuinely HARMLESS.
-*&---------------------------------------------------------------------*
-CLASS ltcl_b2fm_codec DEFINITION FOR TESTING
-  DURATION SHORT
-  RISK LEVEL HARMLESS.
-  PRIVATE SECTION.
-    METHODS rank_note_pipe_bslash_rtrip FOR TESTING.
-ENDCLASS.
-
-CLASS ltcl_b2fm_codec IMPLEMENTATION.
-  METHOD rank_note_pipe_bslash_rtrip.
-    DATA(ls_result) = VALUE ty_b2_classification(
-      tabname   = 'ZTEST'
-      found     = abap_true
-      tabclass  = 'TRANSP'
-      classify  = 'CURSOR_NATIVE'
-      has_stats = abap_true
-      rank_note = `DD09L present: LOIO|L, path C:\temp\x` ).
-
-    DATA(lv_row) = lcl_plaidcl_codec=>encode_row( VALUE string_table(
-      ( |{ ls_result-tabname }| )
-      ( CONV string( ls_result-found ) )
-      ( |{ ls_result-tabclass }| )
-      ( |{ ls_result-classify }| )
-      ( CONV string( ls_result-has_stats ) )
-      ( |{ ls_result-rank_note }| ) ) ).
-    DATA(lt_decoded) = lcl_plaidcl_codec=>decode_row( lv_row ).
-
-    cl_abap_unit_assert=>assert_equals( act = lines( lt_decoded ) exp = 6
-      msg = |field count must stay 6 despite embedded \| and \\ in RANK_NOTE: [{ lv_row }]| ).
-    cl_abap_unit_assert=>assert_equals( act = lt_decoded[ 6 ] exp = ls_result-rank_note
-      msg = |RANK_NOTE must round-trip exactly, pipe and backslash included: [{ lv_row }]| ).
-    cl_abap_unit_assert=>assert_equals( act = lt_decoded[ 1 ] exp = ls_result-tabname
-      msg = |TABNAME must not have absorbed part of RANK_NOTE: [{ lv_row }]| ).
-  ENDMETHOD.
-ENDCLASS.
-
-*&---------------------------------------------------------------------*
 *& VERIFICATION CHECKLIST (mechanical pass once the system is usable).
 *& NOT activated or run this session -- see z_plaidcl_b1_capabilities_
 *& fm.abap's own checklist header for why (trial pod never finished

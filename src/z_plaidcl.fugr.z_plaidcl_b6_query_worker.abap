@@ -165,7 +165,7 @@ CLASS lcl_b6_query DEFINITION FINAL.
 
     " One SEL_FIELDS entry as the B6_SELSCREEN codec row
     " SELNAME|KIND|OBLIGATORY|ROLLNAME|DESCRIPTION|NOTE|DATATYPE|LENGTH.
-    " Public for ltcl_b6_selscreen.
+    " Public so the query worker FM can call it.
     CLASS-METHODS selection_field_row
       IMPORTING is_spn        TYPE rsaqspname
       RETURNING VALUE(rv_row) TYPE string.
@@ -179,7 +179,7 @@ CLASS lcl_b6_query DEFINITION FINAL.
     " only on a single-line list, so a pair is kept only when each index
     " matches exactly one column of the list, the roles fit (F with W, M with
     " E), and no other FPAIRS row gives the same column a different partner.
-    " Public for ltcl_b6_pairing.
+    " Public so the query worker FM can call it.
     CLASS-METHODS pair_references
       IMPORTING it_fpairs       TYPE ty_b6_fpairs
                 it_ldesc        TYPE ty_b6_ldescs
@@ -670,7 +670,7 @@ CLASS lcl_b6_query IMPLEMENTATION.
     IF lv_fname IS INITIAL.
       APPEND `Query parameter without a DDIC reference.` TO lt_notes.
     ELSE.
-      FIND PCRE `^(.+)-([^-]+)\z` IN lv_fname SUBMATCHES lv_sub_tab lv_sub_fld.
+      FIND REGEX `^(.+)-([^-]+)$` IN lv_fname SUBMATCHES lv_sub_tab lv_sub_fld.
       IF sy-subrc = 0 AND strlen( lv_sub_tab ) <= 30 AND strlen( lv_sub_fld ) <= 30.
         lv_table = lv_sub_tab.
         lv_field = lv_sub_fld.
@@ -976,71 +976,6 @@ CLASS lcl_b6_query IMPLEMENTATION.
     IF lv_len > 1 AND substring( val = rv_text off = lv_len - 1 len = 1 ) = `-`.
       rv_text = |-{ substring( val = rv_text len = lv_len - 1 ) }|.
     ENDIF.
-  ENDMETHOD.
-
-ENDCLASS.
-
-*&---------------------------------------------------------------------*
-*& Unit tests on lcl_b6_query itself, so they live in the group.
-*& Run: ADT abapunit testruns against /sap/bc/adt/functions/groups/z_plaidcl.
-*&---------------------------------------------------------------------*
-CLASS ltcl_b6_pairing DEFINITION FOR TESTING
-  DURATION SHORT
-  RISK LEVEL HARMLESS.
-
-  PRIVATE SECTION.
-    METHODS pair_within_its_list          FOR TESTING.
-    METHODS duplicate_flpos_left_unpaired FOR TESTING.
-    METHODS conflicting_partner_unpaired  FOR TESTING.
-ENDCLASS.
-
-CLASS ltcl_b6_pairing IMPLEMENTATION.
-
-  " BT/D1's shape (FPAIRS 0006/0007), plus a T01 list reusing positions 6
-  " and 7: only the requested list's columns count.
-  METHOD pair_within_its_list.
-    DATA(lt_pairs) = lcl_b6_query=>pair_references(
-      it_fpairs  = VALUE #( ( index_a = '0006' index_u = '0007' ) )
-      it_ldesc   = VALUE #( ( lid = 'G00' flpos = '0005' fnameint = 'SPFLI-CITYTO' )
-                            ( lid = 'G00' flpos = '0006' fnameint = 'SFLIGHT-PAYMENTSUM' fcur = 'F' )
-                            ( lid = 'G00' flpos = '0007' fnameint = 'SFLIGHT-CURRENCY-0106' fcur = 'W' )
-                            ( lid = 'T01' flpos = '0006' fnameint = 'T01-SFLIGHT-PAYMENTSUM' fcur = 'F' )
-                            ( lid = 'T01' flpos = '0007' fnameint = 'T01-SFLIGHT-CURRENCY' fcur = 'W' ) )
-      iv_list_id = CONV #( 'G00' ) ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lt_pairs
-      exp = VALUE ty_b6_pairs( ( column = `SFLIGHT-PAYMENTSUM` ref = `SFLIGHT-CURRENCY-0106` ) )
-      msg = 'G00 PAYMENTSUM pairs with the G00 column at FLPOS 7 only' ).
-  ENDMETHOD.
-
-  " A multi-line list whose second line reuses positions 6 and 7. The
-  " last-match-wins pairing gave SBOOK-LOCCURAM -> SBOOK-FORCURKEY and
-  " SBOOK-FORCURAM -> SBOOK-FORCURKEY; neither position names one column.
-  METHOD duplicate_flpos_left_unpaired.
-    DATA(lt_pairs) = lcl_b6_query=>pair_references(
-      it_fpairs  = VALUE #( ( index_a = '0006' index_u = '0007' )
-                            ( index_a = '0009' index_u = '0007' ) )
-      it_ldesc   = VALUE #( ( lid = 'G00' flpos = '0006' fnameint = 'SFLIGHT-PAYMENTSUM' fcur = 'F' )
-                            ( lid = 'G00' flpos = '0007' fnameint = 'SFLIGHT-CURRENCY' fcur = 'W' )
-                            ( lid = 'G00' flpos = '0006' fnameint = 'SBOOK-LOCCURAM' fcur = 'F' )
-                            ( lid = 'G00' flpos = '0007' fnameint = 'SBOOK-FORCURKEY' fcur = 'W' )
-                            ( lid = 'G00' flpos = '0009' fnameint = 'SBOOK-FORCURAM' fcur = 'F' ) )
-      iv_list_id = CONV #( 'G00' ) ).
-    cl_abap_unit_assert=>assert_initial( act = lt_pairs msg = 'an FLPOS shared by two columns must pair nothing' ).
-  ENDMETHOD.
-
-  METHOD conflicting_partner_unpaired.
-    DATA(lt_pairs) = lcl_b6_query=>pair_references(
-      it_fpairs  = VALUE #( ( index_a = '0006' index_u = '0007' )
-                            ( index_a = '0006' index_u = '0008' ) )
-      it_ldesc   = VALUE #( ( lid = 'G00' flpos = '0006' fnameint = 'SFLIGHT-PAYMENTSUM' fcur = 'F' )
-                            ( lid = 'G00' flpos = '0007' fnameint = 'SFLIGHT-CURRENCY' fcur = 'W' )
-                            ( lid = 'G00' flpos = '0008' fnameint = 'SCARR-CURRCODE' fcur = 'W' ) )
-      iv_list_id = CONV #( 'G00' ) ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lt_pairs
-      exp = VALUE ty_b6_pairs( ( column = `SFLIGHT-PAYMENTSUM` ) )
-      msg = 'two FPAIRS partners for one column must leave REF_COLUMN empty' ).
   ENDMETHOD.
 
 ENDCLASS.

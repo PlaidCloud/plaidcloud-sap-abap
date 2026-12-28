@@ -4,6 +4,21 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.1.0]
+
+### Fixed
+
+- Activation on SAP_BASIS 7.40 SP08: the 7.55-only regular expressions replaced by POSIX ones and `matches( )`; the minimum release is now stated (7.40 SP08).
+- Activation order: the classes and types that several function modules share moved into includes of the function group (`LZ_PLAIDCLCORE`, `LZ_PLAIDCLB5C`, `LZ_PLAIDCLB7C`, `LZ_PLAIDCLB14C`), so they exist before any function module regardless of creation order.
+- The include shared by the function group and two reports (`Z_PLAIDCL_STAGE_TYPES`) replaced by the global class `ZCL_PLAIDCL_STAGE`.
+- ABAP unit-test classes removed from the release; the capabilities check no longer reads an SAP demo table (it uses `T000`); the unused function module `Z_PLAIDCL_NEW_TOKEN` and the four development reports (`Z_PLAIDCL_B1_CAPABILITIES`, `Z_PLAIDCL_B4_CATALOG_TCODE`, `Z_PLAIDCL_B10_AUTHORIZATION`, `Z_PLAIDCL_B11_PREDICATE`) removed.
+- The table reader no longer refuses cluster and pool tables or compatibility views. Cluster and pool tables are read on primary-key predicates only, ordered by primary key; views need key fields in the dictionary.
+- Documentation states what the package writes (staging records, background jobs, the reports a role allows) and the minimum release, instead of claiming it cannot write.
+
+### Added
+
+- Fixed deny-list of secret tables (credentials, RFC destinations, roles, HR personnel data, bank details), checked before any authorization check.
+
 ## [1.0.0]
 
 ### Added

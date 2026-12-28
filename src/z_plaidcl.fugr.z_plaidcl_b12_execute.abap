@@ -114,7 +114,7 @@ FUNCTION z_plaidcl_b12_execute.
         " column got a DDIC type. LCL_PLAIDCL_B12_NOTE=>CONDENSE_NOTE
         " (Z_PLAIDCL_STAGE_TYPES) fits it into FIELDTEXT's 60-character
         " cap, actionable part first, without ever splitting a token.
-        ls_col-fieldtext = lcl_plaidcl_b12_note=>condense_note(
+        ls_col-fieldtext = zcl_plaidcl_stage=>condense_note(
           iv_note = lt_parts[ 7 ] iv_tag = lv_tag ).
 
         APPEND ls_col TO lt_columns.
