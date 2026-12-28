@@ -117,7 +117,7 @@ FUNCTION z_plaidcl_b12_cancel.
   " job-key->token mapping (SN1) would otherwise be orphaned forever.
   " SC1: rebuild the same composite key RUN_ASYNC used, via the shared
   " LCL_PLAIDCL_B12_JOBKEY=>DERIVE.
-  lv_jobkey_id = lcl_plaidcl_b12_jobkey=>derive( iv_jobname = ls_ctrl-jobname iv_jobcount = ls_ctrl-jobcount ).
+  lv_jobkey_id = zcl_plaidcl_stage=>derive_jobkey( iv_jobname = ls_ctrl-jobname iv_jobcount = ls_ctrl-jobcount ).
   DELETE FROM DATABASE indx(zj) ID lv_jobkey_id.
   IMPORT header = ls_hdr FROM DATABASE indx(zp) ID lv_id.
   IF sy-subrc <> 0.

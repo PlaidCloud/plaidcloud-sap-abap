@@ -243,7 +243,7 @@ FUNCTION z_plaidcl_b12_run_async.
   " job names. LCL_PLAIDCL_B12_JOBKEY=>DERIVE keys on the job name's 12-hex
   " random suffix (always its last 12 characters -- see LV_JOBNAME above)
   " plus JOBCOUNT: 20 characters, within INDX-SRTFD's 22.
-  lv_jobkey_id = lcl_plaidcl_b12_jobkey=>derive( iv_jobname = lv_jobname iv_jobcount = lv_jobcount ).
+  lv_jobkey_id = zcl_plaidcl_stage=>derive_jobkey( iv_jobname = lv_jobname iv_jobcount = lv_jobcount ).
   ls_jobkey-jobname  = lv_jobname.
   ls_jobkey-jobcount = lv_jobcount.
   ls_jobkey-token    = lv_token.

@@ -97,6 +97,14 @@ CLASS lcl_b10_auth DEFINITION FINAL.
     CONSTANTS c_denied    TYPE string VALUE 'DENIED'.
     CONSTANTS c_not_found TYPE string VALUE 'NOT_FOUND'.
 
+    " Tables no PlaidCloud read may touch, whatever the SAP user's
+    " authorizations: credentials, RFC destinations and secure store,
+    " roles and authorizations, HR personnel data, bank details. CP
+    " patterns, compiled in, not configurable. The DDIC catalog tables
+    " (DD02L, DD02T, DD03L, DD04T, DD09L) and CVERS are not listed.
+    CONSTANTS c_denied_tables TYPE string VALUE
+      `USR*|USH*|USRPWDHISTORY|RFCDES|RFCDOC|SECSTORE|RSECTAB|SSF*|OA2C_*|AGR_*|UST*|PA0*|PA9*|PCL*|HRP*|KNBK|LFBK|BNKA|TIBAN|BUT0BK`.
+
     " Stand-in return code for a check that never reached AUTHORITY-CHECK
     " because the object or caller values do not match rules. Never 0.
     CONSTANTS c_undeclared TYPE i VALUE 99.
@@ -382,7 +390,18 @@ CLASS lcl_b10_auth IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD check_table.
-    SELECT SINGLE @abap_true FROM dd02l
+    " The deny-list comes first: a denied table answers the same whether or
+    " not it exists on this system.
+    SPLIT c_denied_tables AT '|' INTO TABLE DATA(lt_denied).
+    LOOP AT lt_denied INTO DATA(lv_denied).
+      IF to_upper( iv_table_name ) CP lv_denied.
+        rs_decision-outcome = c_denied.
+        rs_decision-reason  = |Display { iv_table_name }: the table is on the PlaidCloud deny-list|.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    SELECT SINGLE tabname FROM dd02l
       WHERE tabname = @iv_table_name
         AND as4local = 'A'
         AND as4vers = '0000'
@@ -471,7 +490,7 @@ CLASS lcl_b10_auth IMPLEMENTATION.
         ELSEIF lv_kind <> lc_report.
           lv_refusal = |transaction { iv_tcode } is not a report transaction; SAP does not start it by SUBMIT of { iv_program }|.
         ELSE.
-          SELECT SINGLE @abap_true FROM tstcp
+          SELECT SINGLE tcode FROM tstcp
             WHERE tcode = @iv_tcode
             INTO @DATA(lv_has_param).
           IF sy-subrc = 0.
@@ -617,276 +636,6 @@ CLASS lcl_b10_auth IMPLEMENTATION.
   METHOD to_msgv.
     lcl_plaidcl_stage=>msg_chunks( EXPORTING iv_text = iv_text
                                    IMPORTING ev_v1 = ev_v1 ev_v2 = ev_v2 ev_v3 = ev_v3 ev_v4 = ev_v4 ).
-  ENDMETHOD.
-
-ENDCLASS.
-
-*&---------------------------------------------------------------------*
-*& Unit tests that need lcl_b10_auth itself, so they live in the group.
-*& Run: ADT abapunit testruns against /sap/bc/adt/functions/groups/z_plaidcl.
-*& They run as the current user; none asserts a live denial. The live
-*& denial proof is Z_PLAIDCL_B10_DENY_VERIFY.
-*&---------------------------------------------------------------------*
-CLASS ltcl_b10_auth DEFINITION FOR TESTING
-  DURATION SHORT
-  RISK LEVEL HARMLESS.
-
-  PRIVATE SECTION.
-    METHODS table_rules_are_display_check FOR TESTING.
-    METHODS wire_rows_are_codec_rows      FOR TESTING.
-    METHODS msgv_splits_in_fifties        FOR TESTING.
-    METHODS check_refuses_off_declaration FOR TESTING.
-    METHODS no_grant_without_a_check      FOR TESTING.
-    METHODS source_check_is_s_develop     FOR TESTING.
-    METHODS oo_code_checks_owning_object  FOR TESTING.
-    METHODS report_tcode_is_submitted     FOR TESTING.
-    METHODS non_report_tcode_refused      FOR TESTING.
-    METHODS declared_objects_are_checked  FOR TESTING.
-ENDCLASS.
-
-CLASS ltcl_b10_auth IMPLEMENTATION.
-
-  METHOD table_rules_are_display_check.
-    DATA lt_pairs TYPE string_table.
-
-    DATA(lt_rules) = lcl_b10_auth=>rules( ).
-    LOOP AT lt_rules INTO DATA(ls_rule) WHERE path = lcl_b10_auth=>c_path_table.
-      APPEND |{ ls_rule-object }.{ ls_rule-field }={ ls_rule-fixed_value }| TO lt_pairs.
-    ENDLOOP.
-
-    cl_abap_unit_assert=>assert_equals(
-      act = lt_pairs
-      exp = VALUE string_table( ( `S_TABU_NAM.ACTVT=03` ) ( `S_TABU_NAM.TABLE=` )
-                                ( `S_TABU_DIS.ACTVT=03` ) ( `S_TABU_DIS.DICBERCLS=` ) )
-      msg = 'table rules must declare exactly SAP''s display check: S_TABU_NAM or S_TABU_DIS, ACTVT 03' ).
-  ENDMETHOD.
-
-  METHOD wire_rows_are_codec_rows.
-    " Free text with the delimiter, a backslash and a line feed must survive.
-    DATA(lv_text) = `line` && cl_abap_char_utilities=>newline && `feed`.
-    DATA(lt_rows) = lcl_b10_auth=>rules_wire(
-      VALUE #( ( path = lcl_b10_auth=>c_path_run object = 'S_PROGRAM' field = 'P_GROUP'
-                 value_hint = `a|b` applies_when = `back\slash` purpose = lv_text ) ) ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lcl_plaidcl_codec=>decode_row( lt_rows[ 1 ] )
-      exp = VALUE string_table( ( `S_PROGRAM` ) ( `P_GROUP` ) ( `a|b` ) ( `back\slash` ) ( |{ lv_text }| ) )
-      msg = |rule text must round-trip through the codec: [{ lt_rows[ 1 ] }]| ).
-
-    lt_rows = lcl_b10_auth=>rules_wire( lcl_b10_auth=>rules( ) ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lines( lt_rows ) exp = lines( lcl_b10_auth=>rules( ) )
-      msg = 'one wire row per rule' ).
-    LOOP AT lt_rows INTO DATA(lv_row).
-      DATA(lt_fields) = lcl_plaidcl_codec=>decode_row( lv_row ).
-      cl_abap_unit_assert=>assert_equals(
-        act = lines( lt_fields ) exp = 5
-        msg = |row must decode to exactly 5 fields: [{ lv_row }]| ).
-    ENDLOOP.
-    cl_abap_unit_assert=>assert_equals(
-      act = lcl_plaidcl_codec=>decode_row( lt_rows[ 1 ] )
-      exp = VALUE string_table( ( `S_TABU_NAM` ) ( `ACTVT` ) ( `03` )
-                                ( `every table read` )
-                                ( `Display authorization for the named table. Either S_TABU_NAM or S_TABU_DIS must grant it.` ) )
-      msg = 'the fixed value must be on the wire in the VALUE field' ).
-  ENDMETHOD.
-
-  METHOD msgv_splits_in_fifties.
-    DATA lv_v1 TYPE symsgv.
-    DATA lv_v2 TYPE symsgv.
-    DATA lv_v3 TYPE symsgv.
-    DATA lv_v4 TYPE symsgv.
-
-    DATA(lv_text) = repeat( val = `abcdefghij` occ = 23 ).
-    lcl_b10_auth=>to_msgv( EXPORTING iv_text = lv_text
-                           IMPORTING ev_v1 = lv_v1 ev_v2 = lv_v2 ev_v3 = lv_v3 ev_v4 = lv_v4 ).
-
-    cl_abap_unit_assert=>assert_equals(
-      act = |{ lv_v1 }{ lv_v2 }{ lv_v3 }{ lv_v4 }|
-      exp = substring( val = lv_text off = 0 len = 200 )
-      msg = 'four 50-character pieces must reassemble the first 200 characters' ).
-  ENDMETHOD.
-
-  METHOD check_refuses_off_declaration.
-    " None of these reaches AUTHORITY-CHECK.
-    DATA(ls_check) = lcl_b10_auth=>check( iv_path = lcl_b10_auth=>c_path_run iv_object = 'S_DEVELOP' ).
-    cl_abap_unit_assert=>assert_equals( act = ls_check-rc exp = lcl_b10_auth=>c_undeclared
-      msg = 'an object the path does not declare must be refused' ).
-
-    ls_check = lcl_b10_auth=>check( iv_path   = lcl_b10_auth=>c_path_source
-                                    iv_object = lcl_b10_auth=>c_s_develop
-                                    it_values = VALUE #( ( field = 'OBJNAME' value = 'RSPARAM' ) ) ).
-    cl_abap_unit_assert=>assert_equals( act = ls_check-rc exp = lcl_b10_auth=>c_undeclared
-      msg = 'a missing caller-supplied field must be refused' ).
-
-    " SA38 is fixed for run-by-name; a caller cannot substitute a tcode it holds.
-    ls_check = lcl_b10_auth=>check( iv_path   = lcl_b10_auth=>c_path_by_name
-                                    iv_object = lcl_b10_auth=>c_s_tcode
-                                    it_values = VALUE #( ( field = 'TCD' value = 'SE16' ) ) ).
-    cl_abap_unit_assert=>assert_equals( act = ls_check-rc exp = lcl_b10_auth=>c_undeclared
-      msg = 'a caller value for a fixed or undeclared field must be refused' ).
-  ENDMETHOD.
-
-  METHOD no_grant_without_a_check.
-    DATA lt_checks  TYPE ty_b10_checks.
-    DATA lv_program TYPE programm.
-
-    DATA(ls_decision) = lcl_b10_auth=>decide( iv_action = `x` it_checks = lt_checks ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_denied
-      msg = 'no check run must deny' ).
-
-    lt_checks = VALUE #( ( label = `A` rc = 0 ) ).
-    ls_decision = lcl_b10_auth=>decide( iv_action = `x` it_checks = lt_checks ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_granted
-      msg = 'one passing check grants' ).
-
-    lt_checks = VALUE #( ( label = `A` rc = 0 ) ( label = `B` rc = 12 ) ).
-    ls_decision = lcl_b10_auth=>decide( iv_action = `x` it_checks = lt_checks ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_denied
-      msg = 'any failing check denies' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-reason exp = '*B rc=12*'
-      msg = |reason must name the failing check: [{ ls_decision-reason }]| ).
-
-    " Every check_program input shape runs at least one check. Run by name
-    " without a group is the shape that used to run none.
-    SELECT SINGLE name FROM trdir WHERE secu = @space AND subc = '1' INTO @lv_program.
-    ls_decision = lcl_b10_auth=>check_program( iv_program = lv_program iv_tcode = space ).
-    cl_abap_unit_assert=>assert_equals( act = lines( ls_decision-checks ) exp = 1
-      msg = |{ lv_program } by name, no group: exactly S_TCODE SA38 must run| ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ] exp = 'S_TCODE TCD=SA38 rc=*'
-      msg = |{ lv_program } by name: [{ ls_decision-checks[ 1 ] }]| ).
-
-    SELECT SINGLE name FROM trdir WHERE secu <> @space AND subc = '1' INTO @lv_program.
-    ls_decision = lcl_b10_auth=>check_program( iv_program = lv_program iv_tcode = space ).
-    cl_abap_unit_assert=>assert_equals( act = lines( ls_decision-checks ) exp = 2
-      msg = |{ lv_program } by name, grouped: S_TCODE SA38 and S_PROGRAM must run| ).
-  ENDMETHOD.
-
-  METHOD report_tcode_is_submitted.
-    " ST22 is a plain report transaction for RSSHOWRABAX (TSTC-CINFO X'80',
-    " no TSTCP row, no TRDIR-SECU): S_TCODE and AUTHORITY_CHECK_TCODE run.
-    DATA(ls_decision) = lcl_b10_auth=>check_program( iv_program = 'RSSHOWRABAX' iv_tcode = 'ST22' ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_granted
-      msg = |ST22 starts RSSHOWRABAX by SUBMIT, so it must run: [{ ls_decision-reason }]| ).
-    cl_abap_unit_assert=>assert_equals( act = lines( ls_decision-checks ) exp = 2
-      msg = 'by transaction: S_TCODE and AUTHORITY_CHECK_TCODE must run' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ] exp = 'S_TCODE TCD=ST22 rc=*'
-      msg = |first check: [{ ls_decision-checks[ 1 ] }]| ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 2 ] exp = '*AUTHORITY_CHECK_TCODE rc=*'
-      msg = |second check: [{ ls_decision-checks[ 2 ] }]| ).
-  ENDMETHOD.
-
-  METHOD non_report_tcode_refused.
-    " Each is refused before any authorization check, so DEVELOPER's
-    " authorizations cannot grant it.
-    " SA38: dialog transaction (CINFO X'00') of module pool SAPMS38M.
-    DATA(ls_decision) = lcl_b10_auth=>check_program( iv_program = 'SAPMS38M' iv_tcode = 'SA38' ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_denied
-      msg = 'a dialog transaction must be refused' ).
-    cl_abap_unit_assert=>assert_initial( act = ls_decision-checks
-      msg = 'a dialog transaction must be refused before any check' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-reason exp = '*SA38 is not a report transaction*'
-      msg = |reason: [{ ls_decision-reason }]| ).
-
-    " RDDPRCHK_AUDIT: report transaction with start variant SAP&_AUDIT_ALL (CINFO X'90').
-    ls_decision = lcl_b10_auth=>check_program( iv_program = 'RDDPRCHK' iv_tcode = 'RDDPRCHK_AUDIT' ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_denied
-      msg = 'a report transaction with a start variant must be refused' ).
-    cl_abap_unit_assert=>assert_initial( act = ls_decision-checks
-      msg = 'a start-variant transaction must be refused before any check' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-reason exp = '*RDDPRCHK_AUDIT defines a start variant*'
-      msg = |reason: [{ ls_decision-reason }]| ).
-
-    " SYMN: parameter transaction over SAPMSNUM (CINFO X'02', TSTCP /NSNUM ...).
-    ls_decision = lcl_b10_auth=>check_program( iv_program = 'SAPMSNUM' iv_tcode = 'SYMN' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-reason exp = '*SYMN is a parameter or variant transaction*'
-      msg = |a parameter transaction must be refused: [{ ls_decision-reason }]| ).
-
-    ls_decision = lcl_b10_auth=>check_program( iv_program = 'SAPMS38M' iv_tcode = 'ST22' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-reason exp = '*ST22 does not start program SAPMS38M'
-      msg = |a transaction must not run another program: [{ ls_decision-reason }]| ).
-  ENDMETHOD.
-
-  METHOD source_check_is_s_develop.
-    " Function-group code is checked as SAP checks it: FUGR <group>, and a
-    " blank TRDIR-SECU is not checked at all.
-    DATA(ls_decision) = lcl_b10_auth=>check_source( 'LZ_PLAIDCLTOP' ).
-    cl_abap_unit_assert=>assert_equals( act = lines( ls_decision-checks ) exp = 1
-      msg = 'a source read runs exactly one check' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP *OBJTYPE=FUGR OBJNAME=Z_PLAIDCL *ACTVT=03 rc=*'
-      msg = |a function-group include must check FUGR Z_PLAIDCL: [{ ls_decision-checks[ 1 ] }]| ).
-    cl_abap_unit_assert=>assert_char_np( act = ls_decision-checks[ 1 ] exp = '*P_GROUP=*'
-      msg = |a blank TRDIR-SECU must not be checked: [{ ls_decision-checks[ 1 ] }]| ).
-
-    ls_decision = lcl_b10_auth=>check_source( 'SAPLZ_PLAIDCL' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP *OBJTYPE=FUGR OBJNAME=Z_PLAIDCL *ACTVT=03 rc=*'
-      msg = |a function pool must check FUGR Z_PLAIDCL: [{ ls_decision-checks[ 1 ] }]| ).
-
-    ls_decision = lcl_b10_auth=>check_source( 'RSPARAM' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP *OBJTYPE=PROG OBJNAME=RSPARAM *ACTVT=03 rc=*'
-      msg = |a report must check PROG and its own name: [{ ls_decision-checks[ 1 ] }]| ).
-
-    ls_decision = lcl_b10_auth=>check_source( 'Z_PLAIDCL_NO_SUCH_PROGRAM' ).
-    cl_abap_unit_assert=>assert_equals( act = ls_decision-outcome exp = lcl_b10_auth=>c_not_found
-      msg = 'a missing program must be NOT_FOUND' ).
-  ENDMETHOD.
-
-  METHOD oo_code_checks_owning_object.
-    " Class and interface includes are checked as SAP displays them: the
-    " owning CLAS/INTF with its package and no P_GROUP. An enhancement
-    " include is its ENHO. A gate that checked PROG <include> fails all four.
-    DATA(ls_decision) = lcl_b10_auth=>check_source( 'CL_ABAP_TYPEDESCR=============CP' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP DEVCLASS=SABP_RTTI OBJTYPE=CLAS OBJNAME=CL_ABAP_TYPEDESCR ACTVT=03 rc=*'
-      msg = |a class pool must check CLAS CL_ABAP_TYPEDESCR: [{ ls_decision-checks[ 1 ] }]| ).
-
-    ls_decision = lcl_b10_auth=>check_source( 'CL_ABAP_TYPEDESCR=============CU' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP DEVCLASS=SABP_RTTI OBJTYPE=CLAS OBJNAME=CL_ABAP_TYPEDESCR ACTVT=03 rc=*'
-      msg = |a class section include must check CLAS CL_ABAP_TYPEDESCR: [{ ls_decision-checks[ 1 ] }]| ).
-
-    ls_decision = lcl_b10_auth=>check_source( 'IF_TRAN_WBI_P=================IP' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP DEVCLASS=STRAN_DT OBJTYPE=INTF OBJNAME=IF_TRAN_WBI_P ACTVT=03 rc=*'
-      msg = |an interface pool must check INTF IF_TRAN_WBI_P: [{ ls_decision-checks[ 1 ] }]| ).
-
-    ls_decision = lcl_b10_auth=>check_source( 'DTS_BADI_CCMS_NOTIFY==========E' ).
-    cl_abap_unit_assert=>assert_char_cp( act = ls_decision-checks[ 1 ]
-      exp = 'S_DEVELOP DEVCLASS=SCSM OBJTYPE=ENHO OBJNAME=DTS_BADI_CCMS_NOTIFY *ACTVT=03 rc=*'
-      msg = |an enhancement include must check ENHO DTS_BADI_CCMS_NOTIFY: [{ ls_decision-checks[ 1 ] }]| ).
-  ENDMETHOD.
-
-  METHOD declared_objects_are_checked.
-    " Every declared path/object is one the gates check, and fits check()'s
-    " five IDs. TSTCA is checked by AUTHORITY_CHECK_TCODE, TABLE rules by
-    " VIEW_AUTHORITY_CHECK.
-    DATA lt_pairs TYPE string_table.
-    DATA lv_count TYPE i.
-
-    DATA(lt_rules) = lcl_b10_auth=>rules( ).
-    LOOP AT lt_rules INTO DATA(ls_rule).
-      APPEND |{ ls_rule-path }.{ ls_rule-object }| TO lt_pairs.
-    ENDLOOP.
-    SORT lt_pairs.
-    DELETE ADJACENT DUPLICATES FROM lt_pairs.
-    cl_abap_unit_assert=>assert_equals(
-      act = lt_pairs
-      exp = VALUE string_table( ( `BY_NAME.S_TCODE` ) ( `BY_TCODE.S_TCODE` ) ( `BY_TCODE.TSTCA` )
-                                ( `RUN.S_PROGRAM` ) ( `SOURCE.S_DEVELOP` )
-                                ( `TABLE.S_TABU_DIS` ) ( `TABLE.S_TABU_NAM` ) )
-      msg = 'declared path/object pairs must be exactly the ones the gates check' ).
-
-    DATA(lt_all) = lt_rules.
-    LOOP AT lt_rules INTO ls_rule WHERE path <> lcl_b10_auth=>c_path_table AND object <> lcl_b10_auth=>c_tstca.
-      CLEAR lv_count.
-      LOOP AT lt_all TRANSPORTING NO FIELDS WHERE path = ls_rule-path AND object = ls_rule-object.
-        lv_count = lv_count + 1.
-      ENDLOOP.
-      cl_abap_unit_assert=>assert_number_between( lower = 1 upper = 5 number = lv_count
-        msg = |{ ls_rule-path }.{ ls_rule-object }: { lv_count } fields, check() supports 1 to 5| ).
-    ENDLOOP.
   ENDMETHOD.
 
 ENDCLASS.

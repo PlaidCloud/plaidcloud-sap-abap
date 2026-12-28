@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<abapGit version="v1.0.0" serializer="LCL_OBJECT_SLG0" serializer_version="v1.0.0">
+ <asx:abap xmlns:asx="http://www.sap.com/abapxml" version="1.0">
+  <asx:values>
+   <BALOBJ>
+    <OBJECT>ZPLAIDCL</OBJECT>
+   </BALOBJ>
+   <BALOBJT>
+    <item>
+     <SPRAS>E</SPRAS>
+     <OBJECT>ZPLAIDCL</OBJECT>
+     <OBJTXT>PlaidCloud SAP package</OBJTXT>
+    </item>
+   </BALOBJT>
+   <BALSUB>
+    <item>
+     <OBJECT>ZPLAIDCL</OBJECT>
+     <SUBOBJECT>POST</SUBOBJECT>
+    </item>
+   </BALSUB>
+   <BALSUBT>
+    <item>
+     <SPRAS>E</SPRAS>
+     <OBJECT>ZPLAIDCL</OBJECT>
+     <SUBOBJECT>POST</SUBOBJECT>
+     <SUBOBJTXT>Posting function calls</SUBOBJTXT>
+    </item>
+   </BALSUBT>
+  </asx:values>
+ </asx:abap>
+</abapGit>

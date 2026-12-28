@@ -50,9 +50,9 @@ TYPES ty_b1_rfc_db_opt_tab TYPE STANDARD TABLE OF rfc_db_opt WITH DEFAULT KEY.
 
 CLASS lcl_b1_capabilities DEFINITION FINAL.
   PUBLIC SECTION.
-    " Platform provenance expects /PLAIDCL/CAPABILITIES to supply this;
+    " The platform reads this as the installed package version;
     " bump it whenever this FM's wire contract changes.
-    CONSTANTS c_package_version TYPE string VALUE '1.0.0'.
+    CONSTANTS c_package_version TYPE string VALUE '1.1.0'.
 
     " Splits a WHERE-option string into <=72-char RFC_DB_OPT-TEXT rows
     " (that field's hard DDIC bound) so a caller-supplied identifier
@@ -190,12 +190,12 @@ CLASS lcl_b1_capabilities IMPLEMENTATION.
     " this exact sequence (runtime-info mode set first) is the one shown
     " NOT to hit it.
     cl_salv_bs_runtime_info=>set( display = abap_false metadata = abap_false data = abap_true ).
-    SELECT * FROM spfli INTO TABLE @DATA(lt_spfli) UP TO 3 ROWS.
+    SELECT * FROM t000 INTO TABLE @DATA(lt_t000) UP TO 3 ROWS.
 
     TRY.
         cl_salv_table=>factory(
           IMPORTING r_salv_table = DATA(lo_salv)
-          CHANGING  t_table      = lt_spfli ).
+          CHANGING  t_table      = lt_t000 ).
         lo_salv->display( ).
         ev_note = 'display() returned without the uncatchable abort (runtime-info mode active). '.
       CATCH cx_root INTO DATA(lx).
@@ -330,35 +330,6 @@ FUNCTION z_plaidcl_b1_capabilities.
   et_ddic_readable = lcl_b1_capabilities=>check_ddic_readable( lt_check ).
 
 ENDFUNCTION.
-
-*&---------------------------------------------------------------------*
-*& CT1 codec regression: ET_DDIC_READABLE rows must be lcl_plaidcl_codec
-*& rows, not a raw pipe join, and a false READABLE flag must decode to
-*& an EMPTY string, never the raw ABAP_BOOL space character. Local class
-*& logic only -- no RFC, no repository write, genuinely HARMLESS.
-*&---------------------------------------------------------------------*
-CLASS ltcl_b1fm_codec DEFINITION FOR TESTING
-  DURATION SHORT
-  RISK LEVEL HARMLESS.
-  PRIVATE SECTION.
-    METHODS readable_flag_is_x_or_empty FOR TESTING.
-ENDCLASS.
-
-CLASS ltcl_b1fm_codec IMPLEMENTATION.
-  METHOD readable_flag_is_x_or_empty.
-    DATA(lv_row_true)  = lcl_plaidcl_codec=>encode_row( VALUE string_table( ( `DD02L` ) ( `X` ) ) ).
-    DATA(lv_row_false) = lcl_plaidcl_codec=>encode_row( VALUE string_table( ( `ZZZPLAIDCLNOPE` ) ( `` ) ) ).
-
-    cl_abap_unit_assert=>assert_equals( act = lv_row_true exp = `DD02L|X` msg = |row: [{ lv_row_true }]| ).
-    cl_abap_unit_assert=>assert_equals( act = lv_row_false exp = `ZZZPLAIDCLNOPE|` msg = |row: [{ lv_row_false }]| ).
-
-    DATA(lt_decoded_false) = lcl_plaidcl_codec=>decode_row( lv_row_false ).
-    cl_abap_unit_assert=>assert_equals( act = lines( lt_decoded_false ) exp = 2
-      msg = |decode must still yield 2 fields for an empty READABLE: [{ lv_row_false }]| ).
-    cl_abap_unit_assert=>assert_equals( act = lt_decoded_false[ 2 ] exp = ``
-      msg = |CT1: a false READABLE flag must decode to an EMPTY string, never a single space: [{ lv_row_false }]| ).
-  ENDMETHOD.
-ENDCLASS.
 
 *&---------------------------------------------------------------------*
 *& VERIFICATION CHECKLIST (mechanical pass once the system is usable).

@@ -137,13 +137,13 @@ CLASS ltcl_b1 IMPLEMENTATION.
     " BEFORE the display() call -- never by wrapping display() in
     " TRY/CATCH, which does not stop the abort.
     cl_salv_bs_runtime_info=>set( display = abap_false metadata = abap_false data = abap_true ).
-    DATA lt_spfli TYPE STANDARD TABLE OF spfli.
-    SELECT * FROM spfli INTO TABLE lt_spfli UP TO 3 ROWS.
+    DATA lt_t000 TYPE STANDARD TABLE OF t000.
+    SELECT * FROM t000 INTO TABLE lt_t000 UP TO 3 ROWS.
     DATA(lv_msg) = ``.
     TRY.
         cl_salv_table=>factory(
           IMPORTING r_salv_table = DATA(lo_salv)
-          CHANGING  t_table      = lt_spfli ).
+          CHANGING  t_table      = lt_t000 ).
         lo_salv->display( ).
         lv_msg = 'display() returned without the uncatchable abort (runtime-info mode active). '.
       CATCH cx_root INTO DATA(lx).
@@ -165,7 +165,7 @@ CLASS ltcl_b1 IMPLEMENTATION.
     cl_salv_bs_runtime_info=>clear_all( ).
     cl_abap_unit_assert=>assert_true( act = xsdbool( lr_data IS BOUND )
       msg = |F: op=SALV_HEADLESS_CAPTURE must bind a data ref via cl_salv_bs_runtime_info: { lv_msg }| ).
-    cl_abap_unit_assert=>assert_equals( act = lv_rows exp = lines( lt_spfli )
+    cl_abap_unit_assert=>assert_equals( act = lv_rows exp = lines( lt_t000 )
       msg = |F: captured row count must match the selected row count: { lv_msg }| ).
   ENDMETHOD.
 
