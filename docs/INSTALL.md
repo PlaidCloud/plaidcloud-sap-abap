@@ -38,6 +38,12 @@ HTTPS access requires the repository's certificate to be trusted in **STRUST**. 
 3. Confirm `EV_PACKAGE_VERSION = 1.1.0`.
 4. For Data Foundation, confirm `EV_OP_RFC_READ_TABLE` is `X` and every `ET_DDIC_READABLE` row ends in `|X`. The SQ01 catalog and SALV headless results don't matter for Data Foundation. SE37 runs the check as you. PlaidCloud's Test connection runs it again as the communication user, so that user needs `S_TABU_NAM` (display, `ACTVT` 03) for `DD02L`.
 
+## Posting function `Z_PLAIDCL_W_POST` (optional)
+
+The package also installs function group `Z_PLAIDCL_W` with the dictionary structures `ZPLAIDCL_W_*` and message class `ZPLAIDCL`. Nothing needs configuring for it: it activates without finance objects present and refuses every call until a user holds the separate posting role (see [authorizations.md](authorizations.md)).
+
+To verify it with the posting user in a test client, run `Z_PLAIDCL_W_POST` in SE37 with a header, one balanced pair of lines and no `IW_POST`. It returns the standard check result and a final status row `ZPLAIDCL 001` (checked, nothing posted) or `ZPLAIDCL 004` (see the rows above); it posts nothing. Any other result, including a missing function module, means the group did not activate: check the activation log for the `ZPLAIDCL_W_*` structures first.
+
 ## Create the RFC Service User
 
 Create (or designate) a background RFC/communication user for PlaidCloud to connect as, and assign it a PFCG role scoped to the tables, queries, and transactions you intend to extract. See [authorizations.md](authorizations.md) for the exact authorization objects to include.
