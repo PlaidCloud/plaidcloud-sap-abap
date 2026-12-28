@@ -173,21 +173,21 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
     METHODS check_abort_rolls_back FOR TESTING.
     METHODS post_error_rolls_back FOR TESTING.
     METHODS commit_error_rolls_back FOR TESTING.
-    METHODS exception_in_check_is_status_005 FOR TESTING.
-    METHODS exception_in_post_is_status_005 FOR TESTING.
-    METHODS exception_in_commit_is_status_005 FOR TESTING.
+    METHODS exception_in_check_is_005 FOR TESTING.
+    METHODS exception_in_post_is_005 FOR TESTING.
+    METHODS exception_in_commit_is_005 FOR TESTING.
     METHODS bad_key_shape_never_a_number FOR TESTING.
-    METHODS wrong_company_key_never_a_number FOR TESTING.
+    METHODS wrong_company_key_no_number FOR TESTING.
     METHODS wrong_year_key_never_a_number FOR TESTING.
     METHODS dollar_key_never_a_number FOR TESTING.
     " duplicate refusal
-    METHODS duplicate_post_refused_before_sap FOR TESTING.
+    METHODS duplicate_post_refused_early FOR TESTING.
     METHODS duplicate_check_continues FOR TESTING.
     METHODS duplicate_lookup_key FOR TESTING.
     " input and authorization
     METHODS missing_header_field_is_007 FOR TESTING.
     METHODS empty_items_is_007 FOR TESTING.
-    METHODS customer_and_vendor_line_is_007 FOR TESTING.
+    METHODS cust_and_vendor_line_is_007 FOR TESTING.
     METHODS not_authorized_is_006 FOR TESTING.
     METHODS account_types_are_authorized FOR TESTING.
     " mapping (W0 section 3), frozen-document shapes
@@ -443,7 +443,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     assert_no_document( ).
   ENDMETHOD.
 
-  METHOD exception_in_check_is_status_005.
+  METHOD exception_in_check_is_005.
     mo_sap->mv_raise_in = 'CHECK'.
     run( iv_post = 'X' ).
     assert_calls( iv_check = 1 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
@@ -452,7 +452,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     assert_no_document( ).
   ENDMETHOD.
 
-  METHOD exception_in_post_is_status_005.
+  METHOD exception_in_post_is_005.
     mo_sap->mv_raise_in = 'POST'.
     run( iv_post = 'X' ).
     assert_calls( iv_check = 1 iv_post = 1 iv_commit = 0 iv_rollback = 1 ).
@@ -460,7 +460,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     assert_no_document( ).
   ENDMETHOD.
 
-  METHOD exception_in_commit_is_status_005.
+  METHOD exception_in_commit_is_005.
     mo_sap->mv_raise_in = 'COMMIT'.
     run( iv_post = 'X' ).
     assert_calls( iv_check = 1 iv_post = 1 iv_commit = 1 iv_rollback = 1 ).
@@ -476,7 +476,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     assert_no_document( ).
   ENDMETHOD.
 
-  METHOD wrong_company_key_never_a_number.
+  METHOD wrong_company_key_no_number.
     mo_sap->mv_obj_key = '0100000123KC022026'.
     run( iv_post = 'X' ).
     assert_calls( iv_check = 1 iv_post = 1 iv_commit = 0 iv_rollback = 1 ).
@@ -507,7 +507,7 @@ CLASS ltc_w_post IMPLEMENTATION.
 
 * ---------------------------------------------------------------- duplicate
 
-  METHOD duplicate_post_refused_before_sap.
+  METHOD duplicate_post_refused_early.
     mo_sap->ms_dup-found = abap_true.
     mo_sap->ms_dup-belnr = '0100000099'.
     mo_sap->ms_dup-gjahr = '2026'.
@@ -572,7 +572,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     expect( act = last_number( ) exp = '004' ).
   ENDMETHOD.
 
-  METHOD customer_and_vendor_line_is_007.
+  METHOD cust_and_vendor_line_is_007.
     CLEAR mt_items.
     add_line( iv_customer = 'C100' iv_vendor = 'V200' iv_amount = '1.00' ).
     run( ).

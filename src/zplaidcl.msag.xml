@@ -24,7 +24,7 @@
      <SPRSL>E</SPRSL>
      <ARBGB>ZPLAIDCL</ARBGB>
      <MSGNR>003</MSGNR>
-     <TEXT>Duplicate refused: company &1, reference &2 already posted as document &3, year &4</TEXT>
+     <TEXT>Duplicate: company &1, reference &2 already posted as doc &3, year &4</TEXT>
     </T100>
     <T100>
      <SPRSL>E</SPRSL>

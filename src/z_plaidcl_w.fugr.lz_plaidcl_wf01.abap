@@ -25,7 +25,7 @@ CLASS lcl_w_msg IMPLEMENTATION.
       WHEN '002'.
         lv_text = `Posted and committed: document &1, company &2, year &3`.
       WHEN '003'.
-        lv_text = `Duplicate refused: company &1, reference &2 already posted as document &3, year &4`.
+        lv_text = `Duplicate: company &1, reference &2 already posted as doc &3, year &4`.
       WHEN '004'.
         lv_text = `Not posted; see the preceding messages`.
       WHEN '005'.
