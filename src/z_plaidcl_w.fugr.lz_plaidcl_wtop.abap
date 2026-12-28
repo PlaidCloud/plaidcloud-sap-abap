@@ -22,6 +22,10 @@ FUNCTION-POOL z_plaidcl_w.
 
 CONSTANTS gc_w_msgid TYPE sy-msgid VALUE 'ZPLAIDCL'.
 
+* Application log (SLG0 object ZPLAIDCL, subobject POST): one entry per call.
+CONSTANTS gc_w_logobj TYPE balobj_d VALUE 'ZPLAIDCL'.
+CONSTANTS gc_w_logsub TYPE balsubobj VALUE 'POST'.
+
 * FI tables are read by name so no FI table has to exist at activation.
 CONSTANTS gc_w_bkpf  TYPE tabname VALUE 'BKPF'.
 CONSTANTS gc_w_t003  TYPE tabname VALUE 'T003'.
@@ -98,6 +102,15 @@ CLASS lcl_w_sap DEFINITION.
     METHODS commit_doc
       CHANGING ct_return TYPE bapiret2_t.
     METHODS rollback_doc.
+    " One application-log entry per call (SLG1, object ZPLAIDCL / POST).
+    " Best effort: never raises, never changes the call's outcome.
+    METHODS audit_log
+      IMPORTING iv_user    TYPE syuname
+                iv_bukrs   TYPE clike
+                iv_xblnr   TYPE clike
+                iv_mode    TYPE clike
+                iv_outcome TYPE clike
+                iv_docno   TYPE clike.
   PRIVATE SECTION.
     METHODS call_bapi
       IMPORTING iv_fm      TYPE string

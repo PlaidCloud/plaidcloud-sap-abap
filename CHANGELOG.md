@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Function group `Z_PLAIDCL_W` with `Z_PLAIDCL_W_POST`: checks by default and posts one accounting document only for `IW_POST = X` without `IW_TESTMODE = X`; rolls back on any error, refuses a reference SAP already holds, always returns a `ZPLAIDCL` status row. Includes dictionary structures `ZPLAIDCL_W_*`, message class `ZPLAIDCL`, and a separate posting role.
+- Application-log object `ZPLAIDCL` / `POST`: one audit entry per posting-function call (user, company code, reference, check or post, outcome, document number); a log failure never changes the call's result.
 - Fixed deny-list of secret tables (credentials, RFC destinations, roles, HR personnel data, bank details), checked before any authorization check.
 
 ## [1.0.0]

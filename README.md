@@ -1,6 +1,6 @@
 # PlaidCloud SAP Extraction Package
 
-A single ABAP package (`ZPLAIDCL`) that lets PlaidCloud read data from your SAP system: tables, SQ01 queries, transactions and reports, selection screens, and variants. It reads business data and does not change application tables. Its own writes are limited to temporary staging records for large results (cluster `INDX`, relids `ZA`, `ZJ`, `ZP`, `ZQ`), background jobs for asynchronous runs, and the reports a role lets it start (see [docs/authorizations.md](docs/authorizations.md)). Requires only SAP_BASIS (NetWeaver ABAP) 7.40 SP08 or later, so it installs the same way on ECC and S/4HANA with no S4CORE or ERP add-ons.
+A single ABAP package (`ZPLAIDCL`) that lets PlaidCloud read data from your SAP system: tables, SQ01 queries, transactions and reports, selection screens, and variants. The extraction functions read business data and do not change application tables; the optional posting function (below) posts accounting documents only under its own separate role. Its own writes are limited to temporary staging records for large results (cluster `INDX`, relids `ZA`, `ZJ`, `ZP`, `ZQ`), background jobs for asynchronous runs, and the reports a role lets it start (see [docs/authorizations.md](docs/authorizations.md)). Requires only SAP_BASIS (NetWeaver ABAP) 7.40 SP08 or later, so it installs the same way on ECC and S/4HANA with no S4CORE or ERP add-ons.
 
 ## Requirements
 
@@ -26,6 +26,7 @@ Function group `Z_PLAIDCL_W` holds one function, `Z_PLAIDCL_W_POST`, which check
 - It checks by default through `BAPI_ACC_DOCUMENT_CHECK`. It posts through `BAPI_ACC_DOCUMENT_POST` and commits in the same call only when `IW_POST = X` and `IW_TESTMODE` is not `X`.
 - It rolls back on any error, refuses a reference SAP already holds, and always returns at least one status row in `TB_RETURN` (message class `ZPLAIDCL`, messages 001 to 007).
 - It returns the document number, company code and fiscal year in `EW_DOCNO`, `EW_CCODE` and `EW_YEAR` only after a committed post.
+- It writes one application-log entry per call (SLG1, object `ZPLAIDCL`, subobject `POST`): user, function, company code, reference, check or post, outcome and document number. A failure to write the log never changes the result of the call.
 - Its unit tests are not part of the install tree; see `dev/make-test-tree.sh`.
 
 ## License

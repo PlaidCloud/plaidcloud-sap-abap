@@ -1,6 +1,6 @@
 # Authorizations
 
-The package grants nothing on its own and writes no application data. Every function module runs an `AUTHORITY-CHECK` against the calling user's own SAP authorizations before it reads or runs anything — the RFC service user sees exactly what its PFCG role allows, and no more.
+The package grants nothing on its own. The extraction functions write no application data; the separate posting role (below) is the only one that posts documents. Every function module runs an `AUTHORITY-CHECK` against the calling user's own SAP authorizations before it reads or runs anything — the RFC service user sees exactly what its PFCG role allows, and no more.
 
 At minimum, the service user needs **S_RFC** to call the function group. Beyond that, it needs the ordinary read authorizations for whatever you want it to extract — the package checks these as the user, it does not escalate or bypass them.
 
@@ -30,6 +30,8 @@ Scope `S_TABU_NAM` and `S_TCODE` to only the specific tables and transactions yo
 
 Posting accounting documents is a separate, second role. The extraction role above never includes it, and a customer that only extracts data does not create or assign it. Without the role, every call to `Z_PLAIDCL_W_POST` is refused before it runs.
 
+These are exactly the objects `Z_PLAIDCL_W_POST` checks itself (`F_BKPF_BUK`, `F_BKPF_BLA`, `F_BKPF_KOA`); `S_RFC` is enforced by the RFC runtime. Business-area authorization (`F_BKPF_GSB`) is not checked by the function. The audit-log write checks no authorization.
+
 Assign it to its own RFC user (suggested name `PLAIDCL_W`), not to the extraction user. The values below are the plan; confirm each field name in SU21 and the final values with an ST01 trace of one check and one post in your test client.
 
 | Object | Fields | Purpose |
@@ -38,7 +40,6 @@ Assign it to its own RFC user (suggested name `PLAIDCL_W`), not to the extractio
 | F_BKPF_BUK | ACTVT = 01, BUKRS = \<company codes in scope\> | Post (and check) in those company codes |
 | F_BKPF_BLA | ACTVT = 01, BRGRU = \<authorization groups of the document types you post\> | Post the document types |
 | F_BKPF_KOA | ACTVT = 01, KOART = D, K, S as needed | Customer, vendor and G/L lines |
-| F_BKPF_GSB | ACTVT = 01, GSBER | Only if business areas are used |
 
 The function runs these checks itself, as the calling user, before it touches anything; a failed check is returned as an error row, never a posting. The standard posting function checks the customer, vendor, G/L and cost-object objects for the lines it posts, so the user also needs the display authorizations your posting configuration implies for them.
 

@@ -40,7 +40,7 @@ HTTPS access requires the repository's certificate to be trusted in **STRUST**. 
 
 ## Posting function `Z_PLAIDCL_W_POST` (optional)
 
-The package also installs function group `Z_PLAIDCL_W` with the dictionary structures `ZPLAIDCL_W_*` and message class `ZPLAIDCL`. Nothing needs configuring for it: it activates without finance objects present and refuses every call until a user holds the separate posting role (see [authorizations.md](authorizations.md)).
+The package also installs function group `Z_PLAIDCL_W` with the dictionary structures `ZPLAIDCL_W_*` and message class `ZPLAIDCL`. It also installs the application-log object `ZPLAIDCL` (subobject `POST`), where each call leaves one entry (SLG1). Nothing needs configuring for it: it activates without finance objects present and refuses every call until a user holds the separate posting role (see [authorizations.md](authorizations.md)).
 
 To verify it with the posting user in a test client, run `Z_PLAIDCL_W_POST` in SE37 with a header, one balanced pair of lines and no `IW_POST`. It returns the standard check result and a final status row `ZPLAIDCL 001` (checked, nothing posted) or `ZPLAIDCL 004` (see the rows above); it posts nothing. Any other result, including a missing function module, means the group did not activate: check the activation log for the `ZPLAIDCL_W_*` structures first.
 

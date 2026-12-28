@@ -34,6 +34,9 @@ CLASS ltd_sap DEFINITION INHERITING FROM lcl_w_sap.
     METHODS post_doc REDEFINITION.
     METHODS commit_doc REDEFINITION.
     METHODS rollback_doc REDEFINITION.
+    METHODS audit_log REDEFINITION.
+    DATA mt_audit TYPE string_table.
+    DATA mv_audit_raise TYPE abap_bool.
 ENDCLASS.
 
 CLASS ltd_sap IMPLEMENTATION.
@@ -87,6 +90,14 @@ CLASS ltd_sap IMPLEMENTATION.
 
   METHOD rollback_doc.
     APPEND `rollback` TO mt_calls.
+  ENDMETHOD.
+
+  METHOD audit_log.
+    " Records the entry instead of calling BAL_*; not in mt_calls so call-order asserts are unchanged.
+    APPEND |{ iv_bukrs }/{ iv_xblnr }/{ iv_mode }/{ iv_outcome }/{ iv_docno }| TO mt_audit.
+    IF mv_audit_raise = abap_true.
+      RAISE EXCEPTION TYPE cx_sy_zerodivide.
+    ENDIF.
   ENDMETHOD.
 ENDCLASS.
 
@@ -148,6 +159,10 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
 
     " mode matrix (W0 section 1)
     METHODS default_is_check_only FOR TESTING.
+    METHODS audit_entry_for_check FOR TESTING.
+    METHODS audit_entry_for_post FOR TESTING.
+    METHODS audit_entry_for_duplicate FOR TESTING.
+    METHODS audit_failure_keeps_outcome FOR TESTING.
     METHODS testflag_alone_is_check FOR TESTING.
     METHODS marker_and_testflag_is_check FOR TESTING.
     METHODS marker_alone_posts_and_commits FOR TESTING.
@@ -311,6 +326,35 @@ CLASS ltc_w_post IMPLEMENTATION.
     expect( act = last_number( ) exp = '001' ).
     expect( act = last_type( ) exp = 'S' ).
     assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD audit_entry_for_check.
+    run( ).
+    expect( act = lines( mo_sap->mt_audit ) exp = 1 ).
+    expect( act = mo_sap->mt_audit[ 1 ] exp = 'KC01/INV-1001/CHECK/S001/' ).
+  ENDMETHOD.
+
+  METHOD audit_entry_for_post.
+    run( iv_post = 'X' ).
+    expect( act = lines( mo_sap->mt_audit ) exp = 1 ).
+    expect( act = mo_sap->mt_audit[ 1 ] exp = |KC01/INV-1001/POST/S002/{ mv_docno }| ).
+  ENDMETHOD.
+
+  METHOD audit_entry_for_duplicate.
+    mo_sap->ms_dup-found = abap_true.
+    mo_sap->ms_dup-belnr = '1900000001'.
+    mo_sap->ms_dup-gjahr = '2026'.
+    run( iv_post = 'X' ).
+    expect( act = lines( mo_sap->mt_audit ) exp = 1 ).
+    expect( act = mo_sap->mt_audit[ 1 ] exp = 'KC01/INV-1001/POST/E003/' ).
+  ENDMETHOD.
+
+  METHOD audit_failure_keeps_outcome.
+    mo_sap->mv_audit_raise = abap_true.
+    run( iv_post = 'X' ).
+    expect( act = last_number( ) exp = '002' ).
+    expect( act = last_type( ) exp = 'S' ).
+    expect( act = mv_docno exp = mo_sap->mv_obj_key(10) ).
   ENDMETHOD.
 
   METHOD testflag_alone_is_check.

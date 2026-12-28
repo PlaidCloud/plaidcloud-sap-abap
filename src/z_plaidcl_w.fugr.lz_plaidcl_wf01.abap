@@ -140,6 +140,53 @@ CLASS lcl_w_sap IMPLEMENTATION.
     CALL FUNCTION 'BAPI_TRANSACTION_ROLLBACK'.
   ENDMETHOD.
 
+  METHOD audit_log.
+    DATA ls_log    TYPE bal_s_log.
+    DATA lv_handle TYPE balloghndl.
+    DATA lt_handle TYPE bal_t_logh.
+    DATA lv_text   TYPE c LENGTH 200.
+
+    ls_log-object    = gc_w_logobj.
+    ls_log-subobject = gc_w_logsub.
+    ls_log-extnumber = iv_xblnr.
+    ls_log-aluser    = iv_user.
+    ls_log-alprog    = 'Z_PLAIDCL_W_POST'.
+
+    CALL FUNCTION 'BAL_LOG_CREATE'
+      EXPORTING
+        i_s_log      = ls_log
+      IMPORTING
+        e_log_handle = lv_handle
+      EXCEPTIONS
+        OTHERS       = 1.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    lv_text = |user { iv_user } Z_PLAIDCL_W_POST company { iv_bukrs } reference { iv_xblnr } mode { iv_mode } outcome { iv_outcome } document { iv_docno }|.
+    CALL FUNCTION 'BAL_LOG_MSG_ADD_FREE_TEXT'
+      EXPORTING
+        i_log_handle = lv_handle
+        i_msgty      = 'I'
+        i_text       = lv_text
+      EXCEPTIONS
+        OTHERS       = 1.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    APPEND lv_handle TO lt_handle.
+    CALL FUNCTION 'BAL_DB_SAVE'
+      EXPORTING
+        i_t_log_handle = lt_handle
+      EXCEPTIONS
+        OTHERS         = 1.
+    IF sy-subrc = 0.
+      " The document is already committed or rolled back; this commits only the log.
+      COMMIT WORK.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD struct_for.
     " BAPI table parameter -> its line structure. Created by name so no FI
     " structure is referenced statically.
@@ -290,6 +337,10 @@ CLASS lcl_w_poster IMPLEMENTATION.
     DATA lx        TYPE REF TO cx_root.
     DATA lo_type   TYPE REF TO cl_abap_typedescr.
     DATA lv_class  TYPE string.
+    DATA lv_last   TYPE i.
+    DATA ls_last   TYPE bapiret2.
+    DATA lv_mode   TYPE string.
+    DATA lv_outcome TYPE string.
 
     CLEAR: ev_docno, ev_ccode, ev_year.
 
@@ -390,6 +441,27 @@ CLASS lcl_w_poster IMPLEMENTATION.
     ENDTRY.
 
     APPEND LINES OF lt_out TO ct_return.
+
+    " Audit entry after the commit/rollback decision. The outcome is the
+    " last row (status row): type + message number, e.g. S002, E003, E004.
+    lv_last = lines( lt_out ).
+    READ TABLE lt_out INDEX lv_last INTO ls_last.
+    IF lv_post = abap_true.
+      lv_mode = `POST`.
+    ELSE.
+      lv_mode = `CHECK`.
+    ENDIF.
+    lv_outcome = |{ ls_last-type }{ ls_last-number }|.
+    TRY.
+        mo_sap->audit_log( iv_user    = iv_user
+                           iv_bukrs   = is_header-comp_code
+                           iv_xblnr   = is_header-ref_doc_no
+                           iv_mode    = lv_mode
+                           iv_outcome = lv_outcome
+                           iv_docno   = ev_docno ).
+      CATCH cx_root.
+        CLEAR lv_class.
+    ENDTRY.
   ENDMETHOD.
 
   METHOD validate.
