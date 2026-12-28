@@ -50,6 +50,12 @@
      <MSGNR>007</MSGNR>
      <TEXT>Invalid input: &1</TEXT>
     </T100>
+    <T100>
+     <SPRSL>E</SPRSL>
+     <ARBGB>ZPLAIDCL</ARBGB>
+     <MSGNR>008</MSGNR>
+     <TEXT>Commit reported an error; check the ledger for the document</TEXT>
+    </T100>
    </T100>
   </asx:values>
  </asx:abap>

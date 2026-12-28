@@ -35,6 +35,15 @@
      <DECIMALS>000004</DECIMALS>
      <MASK>  DEC</MASK>
     </DD03P>
+    <DD03P>
+     <FIELDNAME>TAX_AMT_LOC</FIELDNAME>
+     <INTTYPE>P</INTTYPE>
+     <INTLEN>000012</INTLEN>
+     <DATATYPE>DEC</DATATYPE>
+     <LENG>000023</LENG>
+     <DECIMALS>000004</DECIMALS>
+     <MASK>  DEC</MASK>
+    </DD03P>
    </DD03P_TABLE>
   </asx:values>
  </asx:abap>

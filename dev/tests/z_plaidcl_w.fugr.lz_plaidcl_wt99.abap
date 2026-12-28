@@ -23,6 +23,10 @@ CLASS ltd_sap DEFINITION INHERITING FROM lcl_w_sap.
     DATA mt_commit_rows TYPE bapiret2_t.
     DATA mv_obj_key    TYPE ty_w_objkey.
     DATA mv_raise_in   TYPE string.
+    DATA mv_rollback_ok TYPE abap_bool VALUE abap_true.
+    DATA mv_rollback_raises TYPE abap_bool.
+    DATA mv_company_ccy TYPE char5 VALUE 'USD'.
+    DATA mv_audit_safe TYPE abap_bool.
     DATA ms_check_doc  TYPE ty_w_doc.
     DATA ms_post_doc   TYPE ty_w_doc.
     METHODS count
@@ -34,6 +38,7 @@ CLASS ltd_sap DEFINITION INHERITING FROM lcl_w_sap.
     METHODS post_doc REDEFINITION.
     METHODS commit_doc REDEFINITION.
     METHODS rollback_doc REDEFINITION.
+    METHODS company_currency REDEFINITION.
     METHODS audit_log REDEFINITION.
     DATA mt_audit TYPE string_table.
     DATA mv_audit_raise TYPE abap_bool.
@@ -90,10 +95,19 @@ CLASS ltd_sap IMPLEMENTATION.
 
   METHOD rollback_doc.
     APPEND `rollback` TO mt_calls.
+    IF mv_rollback_raises = abap_true.
+      RAISE EXCEPTION TYPE cx_sy_zerodivide.
+    ENDIF.
+    rv_ok = mv_rollback_ok.
+  ENDMETHOD.
+
+  METHOD company_currency.
+    rv_waers = mv_company_ccy.
   ENDMETHOD.
 
   METHOD audit_log.
     " Records the entry instead of calling BAL_*; not in mt_calls so call-order asserts are unchanged.
+    mv_audit_safe = iv_safe.
     APPEND |{ iv_bukrs }/{ iv_xblnr }/{ iv_mode }/{ iv_outcome }/{ iv_docno }| TO mt_audit.
     IF mv_audit_raise = abap_true.
       RAISE EXCEPTION TYPE cx_sy_zerodivide.
@@ -180,6 +194,13 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
     METHODS wrong_company_key_no_number FOR TESTING.
     METHODS wrong_year_key_never_a_number FOR TESTING.
     METHODS dollar_key_never_a_number FOR TESTING.
+    METHODS blank_year_key_zero_refused FOR TESTING.
+    METHODS blank_year_key_shape_accepted FOR TESTING.
+    METHODS commit_error_names_ledger FOR TESTING.
+    METHODS rollback_ok_audit_is_safe FOR TESTING.
+    METHODS rollback_fail_skips_audit FOR TESTING.
+    METHODS rollback_raise_skips_audit FOR TESTING.
+    METHODS rollback_fail_after_exception FOR TESTING.
     " duplicate refusal
     METHODS duplicate_post_refused_early FOR TESTING.
     METHODS duplicate_check_continues FOR TESTING.
@@ -196,6 +217,16 @@ CLASS ltc_w_post DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL
     METHODS credit_memo_signs_pass_through FOR TESTING.
     METHODS debit_memo_signs_pass_through FOR TESTING.
     METHODS given_line_numbers_are_kept FOR TESTING.
+    " tax and withholding currency, withholding type
+    METHODS tax_doc_amount_only_one_row FOR TESTING.
+    METHODS tax_both_amounts_two_rows FOR TESTING.
+    METHODS tax_loc_same_ccy_one_row FOR TESTING.
+    METHODS tax_loc_foreign_refused FOR TESTING.
+    METHODS tax_loc_unknown_company FOR TESTING.
+    METHODS wht_type_is_sent FOR TESTING.
+    METHODS wht_loc_same_ccy_stands_in FOR TESTING.
+    METHODS wht_loc_foreign_refused FOR TESTING.
+    METHODS wht_both_amounts_refused FOR TESTING.
 ENDCLASS.
 
 CLASS ltc_w_post IMPLEMENTATION.
@@ -439,7 +470,60 @@ CLASS ltc_w_post IMPLEMENTATION.
     APPEND sap_error_row( ) TO mo_sap->mt_commit_rows.
     run( iv_post = 'X' ).
     assert_calls( iv_check = 1 iv_post = 1 iv_commit = 1 iv_rollback = 1 ).
-    expect( act = last_number( ) exp = '004' ).
+    expect( act = last_number( ) exp = '008' ).
+    expect( act = last_type( ) exp = 'E' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD commit_error_names_ledger.
+    " The commit's own E row stays; the status row says the document may
+    " exist and must be looked up, not that nothing was posted.
+    DATA ls_row TYPE bapiret2.
+    APPEND sap_error_row( ) TO mo_sap->mt_commit_rows.
+    run( iv_post = 'X' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mt_return ) exp = 2 ).
+    READ TABLE mt_return INTO ls_row INDEX 1.
+    expect( act = ls_row-message exp = 'SAP says no' ).
+    READ TABLE mt_return INTO ls_row INDEX 2.
+    cl_abap_unit_assert=>assert_char_cp( act = ls_row-message exp = '*commit*error*check the ledger*' ).
+    cl_abap_unit_assert=>assert_true( act = xsdbool( strlen( ls_row-message ) <= 73 ) ).
+    expect( act = mo_sap->mt_audit[ 1 ] exp = 'KC01/INV-1001/POST/E008/' ).
+  ENDMETHOD.
+
+  METHOD rollback_ok_audit_is_safe.
+    APPEND sap_error_row( ) TO mo_sap->mt_post_rows.
+    run( iv_post = 'X' ).
+    expect( act = mo_sap->mv_audit_safe exp = abap_true ).
+  ENDMETHOD.
+
+  METHOD rollback_fail_skips_audit.
+    " A rollback SAP did not confirm leaves the registered posting alive:
+    " the audit write must not run its COMMIT WORK.
+    APPEND sap_error_row( ) TO mo_sap->mt_post_rows.
+    mo_sap->mv_rollback_ok = abap_false.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 1 iv_post = 1 iv_commit = 0 iv_rollback = 1 ).
+    expect( act = mo_sap->mv_audit_safe exp = abap_false ).
+    expect( act = last_number( ) exp = '005' ).
+    expect( act = last_type( ) exp = 'E' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD rollback_raise_skips_audit.
+    APPEND sap_error_row( ) TO mo_sap->mt_post_rows.
+    mo_sap->mv_rollback_raises = abap_true.
+    run( iv_post = 'X' ).
+    expect( act = mo_sap->mv_audit_safe exp = abap_false ).
+    expect( act = last_number( ) exp = '005' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD rollback_fail_after_exception.
+    mo_sap->mv_raise_in = 'POST'.
+    mo_sap->mv_rollback_ok = abap_false.
+    run( iv_post = 'X' ).
+    expect( act = mo_sap->mv_audit_safe exp = abap_false ).
+    expect( act = last_number( ) exp = '005' ).
     assert_no_document( ).
   ENDMETHOD.
 
@@ -503,6 +587,30 @@ CLASS ltc_w_post IMPLEMENTATION.
     run( iv_post = 'X' ).
     expect( act = last_number( ) exp = '005' ).
     assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD blank_year_key_zero_refused.
+    " No FISC_YEAR sent: the year the BAPI returns is checked for shape only.
+    CLEAR ms_header-fisc_year.
+    mo_sap->mv_obj_key = '0100000123KC010000'.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 1 iv_post = 1 iv_commit = 0 iv_rollback = 1 ).
+    expect( act = last_number( ) exp = '005' ).
+    assert_no_document( ).
+    CLEAR mt_return.
+    mo_sap->mv_obj_key = '0100000123KC01ABCD'.
+    run( iv_post = 'X' ).
+    expect( act = last_number( ) exp = '005' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD blank_year_key_shape_accepted.
+    CLEAR ms_header-fisc_year.
+    mo_sap->mv_obj_key = '0100000123KC012025'.
+    run( iv_post = 'X' ).
+    expect( act = last_number( ) exp = '002' ).
+    expect( act = mv_docno exp = '0100000123' ).
+    expect( act = mv_year exp = '2025' ).
   ENDMETHOD.
 
 * ---------------------------------------------------------------- duplicate
@@ -679,6 +787,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     CLEAR mt_items.
     add_line( iv_gl = '600000' iv_amount = '1000.00' ).
     add_line( iv_vendor = 'V200' iv_amount = '-1000.00' ).
+    ls_wht-wt_type = 'WT'.
     ls_wht-wt_code = 'W1'.
     ls_wht-wt_amt = '50.00'.
     APPEND ls_wht TO mt_wht.
@@ -695,6 +804,7 @@ CLASS ltc_w_post IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 1 ).
     READ TABLE lt_rows INTO ls_row INDEX 1.
     expect( act = value_of( it_nv = ls_row-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000002' ).
+    expect( act = value_of( it_nv = ls_row-fields iv_name = 'WT_TYPE' ) exp = 'WT' ).
     expect( act = value_of( it_nv = ls_row-fields iv_name = 'WT_CODE' ) exp = 'W1' ).
     expect_amt( act = amount_of( it_nv = ls_row-fields iv_name = 'MAN_AMT_TC' ) exp = '50.00' ).
     lt_rows = table_rows( is_doc = ls_doc iv_table = 'CURRENCYAMOUNT' ).
@@ -752,5 +862,156 @@ CLASS ltc_w_post IMPLEMENTATION.
     lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'ACCOUNTGL' ).
     READ TABLE lt_rows INTO ls_row INDEX 1.
     expect( act = value_of( it_nv = ls_row-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000020' ).
+  ENDMETHOD.
+
+  METHOD tax_doc_amount_only_one_row.
+    " Document-currency tax only: one '00' row, as before.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A1'.
+    ls_tax-tax_amt = '-19.00'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 3 ).
+    expect( act = value_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'CURR_TYPE' ) exp = '00' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-19.00' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_both_amounts_two_rows.
+    " Both currencies: a '00' row in the line's currency and a '10' row in
+    " the company-code currency, each with its own amount.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    mo_sap->mv_company_ccy = 'EUR'.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A1'.
+    ls_tax-tax_amt = '-19.00'.
+    ls_tax-tax_amt_loc = '-17.50'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 4 ).
+    expect( act = value_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'CURR_TYPE' ) exp = '00' ).
+    expect( act = value_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'CURRENCY' ) exp = 'USD' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-19.00' ).
+    expect( act = value_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'ITEMNO_ACC' ) exp = '0000000003' ).
+    expect( act = value_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'CURR_TYPE' ) exp = '10' ).
+    expect( act = value_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'CURRENCY' ) exp = 'EUR' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 4 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-17.50' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_loc_same_ccy_one_row.
+    " Only a local amount, and the line is in the company currency: it is
+    " the document-currency amount.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    DATA lt_rows TYPE ty_w_rows.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A1'.
+    ls_tax-tax_amt_loc = '-19.00'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'CURRENCYAMOUNT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 3 ).
+    expect( act = value_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'CURR_TYPE' ) exp = '00' ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 3 ]-fields iv_name = 'AMT_DOCCUR' ) exp = '-19.00' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD tax_loc_foreign_refused.
+    " Only a local amount on a foreign-currency line: no guess, a 007 row
+    " and no call to the standard function.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    mo_sap->mv_company_ccy = 'EUR'.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_code = 'A1'.
+    ls_tax-tax_amt_loc = '-17.50'.
+    APPEND ls_tax TO mt_tax.
+    run( iv_post = 'X' ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+    expect( act = last_number( ) exp = '004' ).
+    assert_no_document( ).
+  ENDMETHOD.
+
+  METHOD tax_loc_unknown_company.
+    DATA ls_tax TYPE zplaidcl_w_tax_s.
+    CLEAR mo_sap->mv_company_ccy.
+    ls_tax-itemno_acc = 2.
+    ls_tax-tax_amt_loc = '-19.00'.
+    APPEND ls_tax TO mt_tax.
+    run( ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+  ENDMETHOD.
+
+  METHOD wht_type_is_sent.
+    DATA ls_wht TYPE zplaidcl_w_wht_s.
+    DATA lt_rows TYPE ty_w_rows.
+    CLEAR mt_items.
+    add_line( iv_gl = '600000' iv_amount = '1000.00' ).
+    add_line( iv_vendor = 'V200' iv_amount = '-1000.00' ).
+    ls_wht-wt_type = 'WT'.
+    ls_wht-wt_code = 'W1'.
+    ls_wht-wt_amt = '50.00'.
+    APPEND ls_wht TO mt_wht.
+    run( iv_post = 'X' ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_post_doc iv_table = 'ACCOUNTWT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 1 ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'WT_TYPE' ) exp = 'WT' ).
+    expect( act = value_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'WT_CODE' ) exp = 'W1' ).
+    expect( act = last_number( ) exp = '002' ).
+  ENDMETHOD.
+
+  METHOD wht_loc_same_ccy_stands_in.
+    DATA ls_wht TYPE zplaidcl_w_wht_s.
+    DATA lt_rows TYPE ty_w_rows.
+    CLEAR mt_items.
+    add_line( iv_gl = '600000' iv_amount = '1000.00' ).
+    add_line( iv_vendor = 'V200' iv_amount = '-1000.00' ).
+    ls_wht-wt_type = 'WT'.
+    ls_wht-wt_code = 'W1'.
+    ls_wht-wt_amt_loc = '50.00'.
+    APPEND ls_wht TO mt_wht.
+    run( ).
+    lt_rows = table_rows( is_doc = mo_sap->ms_check_doc iv_table = 'ACCOUNTWT' ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 1 ).
+    expect_amt( act = amount_of( it_nv = lt_rows[ 1 ]-fields iv_name = 'MAN_AMT_TC' ) exp = '50.00' ).
+    expect( act = last_number( ) exp = '001' ).
+  ENDMETHOD.
+
+  METHOD wht_loc_foreign_refused.
+    DATA ls_wht TYPE zplaidcl_w_wht_s.
+    mo_sap->mv_company_ccy = 'EUR'.
+    CLEAR mt_items.
+    add_line( iv_gl = '600000' iv_amount = '1000.00' ).
+    add_line( iv_vendor = 'V200' iv_amount = '-1000.00' ).
+    ls_wht-wt_type = 'WT'.
+    ls_wht-wt_code = 'W1'.
+    ls_wht-wt_amt_loc = '45.00'.
+    APPEND ls_wht TO mt_wht.
+    run( ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
+    expect( act = last_number( ) exp = '004' ).
+  ENDMETHOD.
+
+  METHOD wht_both_amounts_refused.
+    " The standard withholding structure has no local-currency amount, so
+    " a second value cannot be passed on and is not dropped quietly.
+    DATA ls_wht TYPE zplaidcl_w_wht_s.
+    CLEAR mt_items.
+    add_line( iv_gl = '600000' iv_amount = '1000.00' ).
+    add_line( iv_vendor = 'V200' iv_amount = '-1000.00' ).
+    ls_wht-wt_code = 'W1'.
+    ls_wht-wt_amt = '50.00'.
+    ls_wht-wt_amt_loc = '45.00'.
+    APPEND ls_wht TO mt_wht.
+    run( ).
+    assert_calls( iv_check = 0 iv_post = 0 iv_commit = 0 iv_rollback = 1 ).
+    cl_abap_unit_assert=>assert_true( has_number( '007' ) ).
   ENDMETHOD.
 ENDCLASS.

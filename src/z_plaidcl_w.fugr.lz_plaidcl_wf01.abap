@@ -34,6 +34,8 @@ CLASS lcl_w_msg IMPLEMENTATION.
         lv_text = `Not authorized: &1`.
       WHEN '007'.
         lv_text = `Invalid input: &1`.
+      WHEN '008'.
+        lv_text = `Commit reported an error; check the ledger for the document`.
     ENDCASE.
     REPLACE FIRST OCCURRENCE OF `&1` IN lv_text WITH iv_v1.
     REPLACE FIRST OCCURRENCE OF `&2` IN lv_text WITH iv_v2.
@@ -137,7 +139,19 @@ CLASS lcl_w_sap IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD rollback_doc.
-    CALL FUNCTION 'BAPI_TRANSACTION_ROLLBACK'.
+    DATA ls_ret TYPE bapiret2.
+    CALL FUNCTION 'BAPI_TRANSACTION_ROLLBACK'
+      IMPORTING
+        return = ls_ret
+      EXCEPTIONS
+        OTHERS = 1.
+    rv_ok = xsdbool( sy-subrc = 0 AND ls_ret-type NA 'EA' ).
+  ENDMETHOD.
+
+  METHOD company_currency.
+    DATA lv_bukrs TYPE c LENGTH 4.
+    lv_bukrs = iv_bukrs.
+    SELECT SINGLE waers FROM (gc_w_t001) INTO rv_waers WHERE bukrs = lv_bukrs.
   ENDMETHOD.
 
   METHOD audit_log.
@@ -145,6 +159,10 @@ CLASS lcl_w_sap IMPLEMENTATION.
     DATA lv_handle TYPE balloghndl.
     DATA lt_handle TYPE bal_t_logh.
     DATA lv_text   TYPE c LENGTH 200.
+
+    IF iv_safe = abap_false.
+      RETURN.
+    ENDIF.
 
     ls_log-object    = gc_w_logobj.
     ls_log-subobject = gc_w_logsub.
@@ -341,6 +359,10 @@ CLASS lcl_w_poster IMPLEMENTATION.
     DATA ls_last   TYPE bapiret2.
     DATA lv_mode   TYPE string.
     DATA lv_outcome TYPE string.
+    DATA lv_safe   TYPE abap_bool VALUE abap_true.
+    DATA lv_before TYPE i.
+    DATA lv_from   TYPE i.
+    DATA lv_bad_commit TYPE abap_bool.
 
     CLEAR: ev_docno, ev_ccode, ev_year.
 
@@ -384,20 +406,35 @@ CLASS lcl_w_poster IMPLEMENTATION.
         ENDIF.
 
         IF lv_stop = abap_false.
-          ls_doc = build_doc( iv_user = iv_user is_header = is_header it_items = it_items
-                              it_tax = it_tax it_wht = it_wht ).
-          mo_sap->check_doc( EXPORTING is_doc = ls_doc CHANGING ct_return = lt_out ).
-          IF lv_post = abap_true AND lcl_w_msg=>has_error( lt_out ) = abap_false.
-            mo_sap->post_doc( EXPORTING is_doc = ls_doc
-                              IMPORTING ev_obj_key = lv_key
-                              CHANGING ct_return = lt_out ).
-            IF lcl_w_msg=>has_error( lt_out ) = abap_false.
-              IF key_ok( iv_key = lv_key is_header = is_header ) = abap_false.
-                APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '005'
-                                       iv_v1 = 'OBJ_KEY' ) TO lt_out.
-                lv_status = abap_true.
-              ELSE.
-                mo_sap->commit_doc( CHANGING ct_return = lt_out ).
+          lv_before = lines( lt_out ).
+          build_doc( EXPORTING iv_user = iv_user is_header = is_header it_items = it_items
+                               it_tax = it_tax it_wht = it_wht
+                     IMPORTING es_doc = ls_doc
+                     CHANGING ct_out = lt_out ).
+          IF lines( lt_out ) = lv_before.
+            mo_sap->check_doc( EXPORTING is_doc = ls_doc CHANGING ct_return = lt_out ).
+            IF lv_post = abap_true AND lcl_w_msg=>has_error( lt_out ) = abap_false.
+              mo_sap->post_doc( EXPORTING is_doc = ls_doc
+                                IMPORTING ev_obj_key = lv_key
+                                CHANGING ct_return = lt_out ).
+              IF lcl_w_msg=>has_error( lt_out ) = abap_false.
+                IF key_ok( iv_key = lv_key is_header = is_header ) = abap_false.
+                  APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '005'
+                                         iv_v1 = 'OBJ_KEY' ) TO lt_out.
+                  lv_status = abap_true.
+                ELSE.
+                  lv_before = lines( lt_out ).
+                  mo_sap->commit_doc( CHANGING ct_return = lt_out ).
+                  lv_from = lv_before + 1.
+                  LOOP AT lt_out TRANSPORTING NO FIELDS FROM lv_from WHERE type CA 'EA'.
+                    lv_bad_commit = abap_true.
+                    EXIT.
+                  ENDLOOP.
+                  IF lv_bad_commit = abap_true.
+                    APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '008' ) TO lt_out.
+                    lv_status = abap_true.
+                  ENDIF.
+                ENDIF.
               ENDIF.
             ENDIF.
           ENDIF.
@@ -418,7 +455,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
         ENDIF.
 
         IF lcl_w_msg=>has_error( lt_out ) = abap_true.
-          mo_sap->rollback_doc( ).
+          lv_safe = roll_back( ).
         ENDIF.
       CATCH cx_root INTO lx.
         CLEAR: ev_docno, ev_ccode, ev_year.
@@ -433,12 +470,13 @@ CLASS lcl_w_poster IMPLEMENTATION.
           lv_class = lo_type->get_relative_name( ).
         ENDIF.
         APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '005' iv_v1 = lv_class ) TO lt_out.
-        TRY.
-            mo_sap->rollback_doc( ).
-          CATCH cx_root.
-            CLEAR lv_class.
-        ENDTRY.
+        lv_safe = roll_back( ).
     ENDTRY.
+
+    IF lv_safe = abap_false.
+      APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '005'
+                             iv_v1 = 'rollback did not complete' ) TO lt_out.
+    ENDIF.
 
     APPEND LINES OF lt_out TO ct_return.
 
@@ -453,7 +491,8 @@ CLASS lcl_w_poster IMPLEMENTATION.
     ENDIF.
     lv_outcome = |{ ls_last-type }{ ls_last-number }|.
     TRY.
-        mo_sap->audit_log( iv_user    = iv_user
+        mo_sap->audit_log( iv_safe    = lv_safe
+                           iv_user    = iv_user
                            iv_bukrs   = is_header-comp_code
                            iv_xblnr   = is_header-ref_doc_no
                            iv_mode    = lv_mode
@@ -461,6 +500,14 @@ CLASS lcl_w_poster IMPLEMENTATION.
                            iv_docno   = ev_docno ).
       CATCH cx_root.
         CLEAR lv_class.
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD roll_back.
+    TRY.
+        rv_ok = mo_sap->rollback_doc( ).
+      CATCH cx_root.
+        rv_ok = abap_false.
     ENDTRY.
   ENDMETHOD.
 
@@ -563,7 +610,11 @@ CLASS lcl_w_poster IMPLEMENTATION.
     IF iv_key+14(4) CN '0123456789'.
       RETURN.
     ENDIF.
-    IF is_header-fisc_year IS NOT INITIAL AND iv_key+14(4) <> is_header-fisc_year.
+    IF is_header-fisc_year IS INITIAL.
+      IF iv_key+14(4) = '0000'.
+        RETURN.
+      ENDIF.
+    ELSEIF iv_key+14(4) <> is_header-fisc_year.
       RETURN.
     ENDIF.
     IF iv_key+18 IS NOT INITIAL.
@@ -604,6 +655,25 @@ CLASS lcl_w_poster IMPLEMENTATION.
     APPEND ls_row TO <b>-rows.
   ENDMETHOD.
 
+  METHOD doc_amount.
+    ev_doc = iv_doc.
+    IF iv_loc = 0.
+      RETURN.
+    ENDIF.
+    ev_company = mo_sap->company_currency( iv_bukrs ).
+    IF ev_company IS INITIAL.
+      ev_error = |{ iv_what }: company currency of { iv_bukrs } not found|.
+      RETURN.
+    ENDIF.
+    IF iv_doc = 0.
+      IF ev_company <> iv_currency.
+        ev_error = |{ iv_what }: only a local-currency amount is given, the line is in { iv_currency } and the company currency is { ev_company }; send the document-currency amount|.
+        RETURN.
+      ENDIF.
+      ev_doc = iv_loc.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD build_doc.
     TYPES: BEGIN OF ty_line,
              lineno   TYPE n LENGTH 10,
@@ -620,16 +690,21 @@ CLASS lcl_w_poster IMPLEMENTATION.
     DATA lv_max  TYPE n LENGTH 10.
     DATA lv_apno TYPE n LENGTH 10.
     DATA lv_idx  TYPE i.
+    DATA lv_doc  TYPE zplaidcl_w_item_s-amt_doccur.
+    DATA lv_ccy  TYPE char5.
+    DATA lv_err  TYPE string.
+
+    CLEAR es_doc.
 
     " DOCUMENTHEADER. BUS_ACT is left to the BAPI's default.
-    add_nv( EXPORTING iv_name = 'COMP_CODE'  iv_value = is_header-comp_code  CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'DOC_DATE'   iv_value = is_header-doc_date   CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'PSTNG_DATE' iv_value = is_header-pstng_date CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'FISC_YEAR'  iv_value = is_header-fisc_year  CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'FIS_PERIOD' iv_value = is_header-fis_period CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'DOC_TYPE'   iv_value = is_header-doc_type   CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'REF_DOC_NO' iv_value = is_header-ref_doc_no CHANGING ct_nv = rs_doc-header ).
-    add_nv( EXPORTING iv_name = 'USERNAME'   iv_value = iv_user              CHANGING ct_nv = rs_doc-header ).
+    add_nv( EXPORTING iv_name = 'COMP_CODE'  iv_value = is_header-comp_code  CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'DOC_DATE'   iv_value = is_header-doc_date   CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'PSTNG_DATE' iv_value = is_header-pstng_date CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'FISC_YEAR'  iv_value = is_header-fisc_year  CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'FIS_PERIOD' iv_value = is_header-fis_period CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'DOC_TYPE'   iv_value = is_header-doc_type   CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'REF_DOC_NO' iv_value = is_header-ref_doc_no CHANGING ct_nv = es_doc-header ).
+    add_nv( EXPORTING iv_name = 'USERNAME'   iv_value = iv_user              CHANGING ct_nv = es_doc-header ).
 
     " Lines. A line number the platform did not send is its position.
     LOOP AT it_items INTO ls_item.
@@ -655,7 +730,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
         add_nv( EXPORTING iv_name = 'TAX_CODE'   iv_value = ls_item-tax_code    CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'PROFIT_CTR' iv_value = ls_item-profit_ctr  CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'TRADE_ID'   iv_value = ls_item-trade_id    CHANGING ct_nv = lt_nv ).
-        add_row( EXPORTING iv_table = 'ACCOUNTRECEIVABLE' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+        add_row( EXPORTING iv_table = 'ACCOUNTRECEIVABLE' it_nv = lt_nv CHANGING cs_doc = es_doc ).
       ELSEIF ls_item-vendor_no IS NOT INITIAL.
         IF lv_apno = 0.
           lv_apno = lv_no.
@@ -666,7 +741,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
         add_nv( EXPORTING iv_name = 'TAX_CODE'   iv_value = ls_item-tax_code    CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'PROFIT_CTR' iv_value = ls_item-profit_ctr  CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'TRADE_ID'   iv_value = ls_item-trade_id    CHANGING ct_nv = lt_nv ).
-        add_row( EXPORTING iv_table = 'ACCOUNTPAYABLE' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+        add_row( EXPORTING iv_table = 'ACCOUNTPAYABLE' it_nv = lt_nv CHANGING cs_doc = es_doc ).
       ELSE.
         add_nv( EXPORTING iv_name = 'GL_ACCOUNT'  iv_value = ls_item-gl_account   CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'ITEM_TEXT'   iv_value = ls_item-item_text    CHANGING ct_nv = lt_nv ).
@@ -675,7 +750,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
         add_nv( EXPORTING iv_name = 'WBS_ELEMENT' iv_value = ls_item-wbs_element  CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'TRADE_ID'    iv_value = ls_item-trade_id     CHANGING ct_nv = lt_nv ).
         add_nv( EXPORTING iv_name = 'TAX_CODE'    iv_value = ls_item-tax_code     CHANGING ct_nv = lt_nv ).
-        add_row( EXPORTING iv_table = 'ACCOUNTGL' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+        add_row( EXPORTING iv_table = 'ACCOUNTGL' it_nv = lt_nv CHANGING cs_doc = es_doc ).
       ENDIF.
 
       CLEAR lt_nv.
@@ -683,7 +758,7 @@ CLASS lcl_w_poster IMPLEMENTATION.
       add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '00'             CHANGING ct_nv = lt_nv ).
       add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = ls_item-currency CHANGING ct_nv = lt_nv ).
       add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = ls_item-amt_doccur CHANGING ct_nv = lt_nv ).
-      add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+      add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
     ENDLOOP.
 
     " Tax lines: each becomes a new line after the last one, with its own
@@ -698,32 +773,71 @@ CLASS lcl_w_poster IMPLEMENTATION.
         READ TABLE lt_line INTO ls_line INDEX 1.
       ENDIF.
 
+      doc_amount( EXPORTING iv_what = |tax row for line { ls_tax-itemno_acc }|
+                            iv_doc = ls_tax-tax_amt iv_loc = ls_tax-tax_amt_loc
+                            iv_currency = ls_line-currency iv_bukrs = is_header-comp_code
+                  IMPORTING ev_doc = lv_doc ev_company = lv_ccy ev_error = lv_err ).
+      IF lv_err IS NOT INITIAL.
+        APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007' iv_v1 = lv_err
+                               iv_parameter = 'TB_TAXNETAMT' ) TO ct_out.
+        CONTINUE.
+      ENDIF.
+
       CLEAR lt_nv.
       add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no            CHANGING ct_nv = lt_nv ).
       add_nv( EXPORTING iv_name = 'TAX_CODE'   iv_value = ls_tax-tax_code  CHANGING ct_nv = lt_nv ).
-      add_row( EXPORTING iv_table = 'ACCOUNTTAX' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+      add_row( EXPORTING iv_table = 'ACCOUNTTAX' it_nv = lt_nv CHANGING cs_doc = es_doc ).
 
       CLEAR lt_nv.
       add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no            CHANGING ct_nv = lt_nv ).
       add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '00'             CHANGING ct_nv = lt_nv ).
       add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = ls_line-currency CHANGING ct_nv = lt_nv ).
-      add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = ls_tax-tax_amt  CHANGING ct_nv = lt_nv ).
+      add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = lv_doc          CHANGING ct_nv = lt_nv ).
       add_amt( EXPORTING iv_name = 'AMT_BASE'   iv_value = ls_line-amount  CHANGING ct_nv = lt_nv ).
-      add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+      add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+
+      " Given in both currencies: the local amount goes in as its own row.
+      IF ls_tax-tax_amt <> 0 AND ls_tax-tax_amt_loc <> 0.
+        CLEAR lt_nv.
+        add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no  CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'CURR_TYPE'  iv_value = '10'   CHANGING ct_nv = lt_nv ).
+        add_nv( EXPORTING iv_name = 'CURRENCY'   iv_value = lv_ccy CHANGING ct_nv = lt_nv ).
+        add_amt( EXPORTING iv_name = 'AMT_DOCCUR' iv_value = ls_tax-tax_amt_loc CHANGING ct_nv = lt_nv ).
+        add_row( EXPORTING iv_table = 'CURRENCYAMOUNT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
+      ENDIF.
     ENDLOOP.
 
     " Withholding lines hang on the vendor line they name, else the first
-    " vendor line. No withholding type is sent (open question Q3).
+    " vendor line. The standard function takes the type, the code and the
+    " amount in document currency.
     LOOP AT it_wht INTO ls_wht.
       lv_no = ls_wht-itemno_acc.
       IF lv_no = 0.
         lv_no = lv_apno.
       ENDIF.
+      IF ls_wht-wt_amt <> 0 AND ls_wht-wt_amt_loc <> 0.
+        APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007'
+                               iv_v1 = |withholding row for line { lv_no } has WT_AMT and WT_AMT_LOC; the standard function takes the document-currency amount only|
+                               iv_parameter = 'TB_WTAX' ) TO ct_out.
+        CONTINUE.
+      ENDIF.
+      CLEAR ls_line.
+      READ TABLE lt_line INTO ls_line WITH KEY lineno = lv_no.
+      doc_amount( EXPORTING iv_what = |withholding row for line { lv_no }|
+                            iv_doc = ls_wht-wt_amt iv_loc = ls_wht-wt_amt_loc
+                            iv_currency = ls_line-currency iv_bukrs = is_header-comp_code
+                  IMPORTING ev_doc = lv_doc ev_error = lv_err ).
+      IF lv_err IS NOT INITIAL.
+        APPEND lcl_w_msg=>row( iv_type = 'E' iv_number = '007' iv_v1 = lv_err
+                               iv_parameter = 'TB_WTAX' ) TO ct_out.
+        CONTINUE.
+      ENDIF.
       CLEAR lt_nv.
       add_nv( EXPORTING iv_name = 'ITEMNO_ACC' iv_value = lv_no           CHANGING ct_nv = lt_nv ).
+      add_nv( EXPORTING iv_name = 'WT_TYPE'    iv_value = ls_wht-wt_type  CHANGING ct_nv = lt_nv ).
       add_nv( EXPORTING iv_name = 'WT_CODE'    iv_value = ls_wht-wt_code  CHANGING ct_nv = lt_nv ).
-      add_amt( EXPORTING iv_name = 'MAN_AMT_TC' iv_value = ls_wht-wt_amt  CHANGING ct_nv = lt_nv ).
-      add_row( EXPORTING iv_table = 'ACCOUNTWT' it_nv = lt_nv CHANGING cs_doc = rs_doc ).
+      add_amt( EXPORTING iv_name = 'MAN_AMT_TC' iv_value = lv_doc         CHANGING ct_nv = lt_nv ).
+      add_row( EXPORTING iv_table = 'ACCOUNTWT' it_nv = lt_nv CHANGING cs_doc = es_doc ).
     ENDLOOP.
   ENDMETHOD.
 ENDCLASS.

@@ -29,6 +29,7 @@ CONSTANTS gc_w_logsub TYPE balsubobj VALUE 'POST'.
 * FI tables are read by name so no FI table has to exist at activation.
 CONSTANTS gc_w_bkpf  TYPE tabname VALUE 'BKPF'.
 CONSTANTS gc_w_t003  TYPE tabname VALUE 'T003'.
+CONSTANTS gc_w_t001  TYPE tabname VALUE 'T001'.
 
 TYPES: BEGIN OF ty_w_nv,
          name  TYPE c LENGTH 30,
@@ -101,11 +102,21 @@ CLASS lcl_w_sap DEFINITION.
       CHANGING  ct_return  TYPE bapiret2_t.
     METHODS commit_doc
       CHANGING ct_return TYPE bapiret2_t.
-    METHODS rollback_doc.
+    " Abap_true only when SAP confirmed the rollback. Anything else leaves a
+    " registered posting that the next COMMIT WORK would commit.
+    METHODS rollback_doc
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    " Company-code currency (T001-WAERS), initial when the company code is unknown.
+    METHODS company_currency
+      IMPORTING iv_bukrs        TYPE clike
+      RETURNING VALUE(rv_waers) TYPE char5.
     " One application-log entry per call (SLG1, object ZPLAIDCL / POST).
-    " Best effort: never raises, never changes the call's outcome.
+    " Best effort: never raises, never changes the call's outcome. With
+    " iv_safe false (the rollback did not complete) it writes nothing: its
+    " COMMIT WORK would commit the registered posting.
     METHODS audit_log
-      IMPORTING iv_user    TYPE syuname
+      IMPORTING iv_safe    TYPE abap_bool
+                iv_user    TYPE syuname
                 iv_bukrs   TYPE clike
                 iv_xblnr   TYPE clike
                 iv_mode    TYPE clike
@@ -160,11 +171,26 @@ CLASS lcl_w_poster DEFINITION.
                 it_items      TYPE zplaidcl_w_item_t
                 it_tax        TYPE zplaidcl_w_tax_t
                 it_wht        TYPE zplaidcl_w_wht_t
-      RETURNING VALUE(rs_doc) TYPE ty_w_doc.
+      EXPORTING es_doc        TYPE ty_w_doc
+      CHANGING  ct_out        TYPE bapiret2_t.
     METHODS key_ok
       IMPORTING iv_key       TYPE ty_w_objkey
                 is_header    TYPE zplaidcl_w_header_s
       RETURNING VALUE(rv_ok) TYPE abap_bool.
+    METHODS roll_back
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    " The document-currency amount to post. A local-currency amount stands
+    " in for a missing document-currency one only when the line is in the
+    " company-code currency; otherwise ev_error says why it is refused.
+    METHODS doc_amount
+      IMPORTING iv_what     TYPE string
+                iv_doc      TYPE numeric
+                iv_loc      TYPE numeric
+                iv_currency TYPE clike
+                iv_bukrs    TYPE clike
+      EXPORTING ev_doc      TYPE zplaidcl_w_item_s-amt_doccur
+                ev_company  TYPE char5
+                ev_error    TYPE string.
     METHODS add_nv
       IMPORTING iv_name  TYPE clike
                 iv_value TYPE clike
